@@ -1,0 +1,16 @@
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/tasks.c
+gongchuang\tasks.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdlib.h
+gongchuang\tasks.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\string.h
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/FreeRTOS.h
+gongchuang\tasks.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stddef.h
+gongchuang\tasks.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdint.h
+gongchuang\tasks.o: ../Core/Inc/FreeRTOSConfig.h
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/projdefs.h
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/portable.h
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/deprecated_definitions.h
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F/portmacro.h
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/mpu_wrappers.h
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/task.h
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/list.h
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/timers.h
+gongchuang\tasks.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/stack_macros.h
