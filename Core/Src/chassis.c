@@ -30,6 +30,7 @@ static struct {
     bool  arrived;
     bool  ready;
     bool  gyro_ok;
+    uint8_t heading_act;            /* 1 = 平移时带目标航向(边走边转) */
     volatile float yaw_rate;        /* 陀螺角速度 deg/s(gyroTask 写) */
     uint32_t hold_ms;               /* 到位计时(拍) */
     int32_t steps_prev[MECANUM_NUM];
@@ -151,6 +152,7 @@ void chassis_set_pose(float x_mm, float y_mm, float theta_deg)
     s_ch.omega = s_ch.omega_dps = 0.0f;
     s_ch.hold_ms = 0;
     s_ch.arrived = true;
+    s_ch.heading_act = 0u;
 
     dbg_sync();
 }
@@ -191,12 +193,14 @@ bool chassis_move_to(float x_mm, float y_mm)
 
     /* 目标变了(或从其它模式切过来) -> 重新起一段 */
     if ((s_ch.state != CHASSIS_MOVING) ||
+        (s_ch.heading_act != 0u) ||
         (ch_fabs(x_mm - s_ch.tx) > 0.5f) ||
         (ch_fabs(y_mm - s_ch.ty) > 0.5f))
     {
         s_ch.tx = x_mm;
         s_ch.ty = y_mm;
         s_ch.theta_t = s_ch.theta;      /* 锁定当前航向, 平移过程中纠偏 */
+        s_ch.heading_act = 0u;
 
         s_ch.state   = CHASSIS_MOVING;
         s_ch.arrived = false;
@@ -204,6 +208,41 @@ bool chassis_move_to(float x_mm, float y_mm)
 
         /* 注意: 这里不清零 vx/vy。保留当前速度让梯形自己过渡,
          * 否则中途换航点会变成硬急停(步进丢步); 反向由 ch_trap 先过零保证。 */
+    }
+
+    return s_ch.arrived;
+}
+
+/**
+ * @brief 边平移边把车头转到 theta_deg(边走边转)
+ * @note  语义与 chassis_move_to 一致: 发起-查询、重复传同一目标不重置。
+ *        到位要求"位置进 CH_TOL_MM + 速度足够小 + 航向进 CH_MOVEH_TOL_DEG"。
+ *        位置已到但航向没到时, 线速度清零、原地把剩余角度转完。
+ */
+bool chassis_move_to_heading(float x_mm, float y_mm, float theta_deg)
+{
+    float th;
+
+    if (!s_ch.ready) return false;
+
+    th = ch_norm(theta_deg);
+
+    if ((s_ch.state != CHASSIS_MOVING) ||
+        (s_ch.heading_act == 0u) ||
+        (ch_fabs(x_mm - s_ch.tx) > 0.5f) ||
+        (ch_fabs(y_mm - s_ch.ty) > 0.5f) ||
+        (ch_fabs(ch_norm(th - s_ch.theta_t)) > 0.1f))
+    {
+        s_ch.tx = x_mm;
+        s_ch.ty = y_mm;
+        s_ch.theta_t = th;              /* 目标航向 = 本段方向 */
+        s_ch.heading_act = 1u;
+
+        s_ch.state   = CHASSIS_MOVING;
+        s_ch.arrived = false;
+        s_ch.hold_ms = 0;
+
+        /* 与 chassis_move_to 一样, 不清零 vx/vy, 让速度平滑过渡 */
     }
 
     return s_ch.arrived;
@@ -217,6 +256,7 @@ bool chassis_headturn(float theta_deg)
         (ch_fabs(ch_norm(theta_deg - s_ch.theta_t)) > 0.1f))
     {
         s_ch.theta_t = ch_norm(theta_deg);
+        s_ch.heading_act = 0u;          /* 原地转向: 取消边走边转的航向跟随 */
 
         s_ch.state   = CHASSIS_TURNING;
         s_ch.arrived = false;
@@ -233,6 +273,7 @@ void chassis_stop(void)
     s_ch.state = CHASSIS_IDLE;
     s_ch.arrived = false;
     s_ch.hold_ms = 0;
+    s_ch.heading_act = 0u;
 
     /* 急停: 速度直接清零(步进层的 STEPPER_MAX_DELTA_STEP_S 会兜住, 最多多走几 mm) */
     s_ch.vx = s_ch.vy = 0.0f;
@@ -274,6 +315,7 @@ void chassis_tick(void)
     float theta;                        /* 本拍快照(gyroTask 会改 s_ch.theta) */
     float w[MECANUM_NUM];
     uint8_t i;
+    uint8_t heading_ok;
 
     s_ch.ticks++;
 
@@ -310,6 +352,13 @@ void chassis_tick(void)
         omega_dps = ch_trap(s_ch.omega_dps, e_th, CH_TOL_DEG,
                             CH_W_MAX_DPS, CH_A_ROT_DPS2, CH_W_MIN_DPS, dt);
     }
+    else if ((s_ch.state == CHASSIS_MOVING) && (s_ch.heading_act != 0u) &&
+             (ch_fabs(e_th) > CH_MOVEH_TOL_DEG))
+    {
+        /* 边走边转: 航向误差大时用梯形把车头转过去, 与平移并行 */
+        omega_dps = ch_trap(s_ch.omega_dps, e_th, CH_MOVEH_TOL_DEG,
+                            CH_W_MAX_DPS, CH_A_ROT_DPS2, CH_W_MIN_DPS, dt);
+    }
     else
     {
         float t = CH_HOLD_KP * e_th;
@@ -344,8 +393,13 @@ void chassis_tick(void)
         vx = s_ch.vx;
         vy = s_ch.vy;
 
-        /* 到位: 进容差 + 速度已收到 1mm/s 以下, 连续 CH_ARRIVE_MS 拍 */
-        if ((edist < CH_TOL_MM) && ((ch_fabs(vx) + ch_fabs(vy)) < 1.0f)) {
+        /* 航向是否也算到位: 普通平移不看航向; 边走边转要求进 CH_MOVEH_TOL_DEG */
+        heading_ok = (uint8_t)(((s_ch.heading_act == 0u) ||
+                                (ch_fabs(e_th) <= CH_MOVEH_TOL_DEG)) ? 1u : 0u);
+
+        /* 到位: 位置进容差 + 速度收到 1mm/s 以下 + (边走边转时)航向进容差 */
+        if ((edist < CH_TOL_MM) && ((ch_fabs(vx) + ch_fabs(vy)) < 1.0f) &&
+            (heading_ok != 0u)) {
             if (s_ch.hold_ms < 0xFFFFFFFFu) s_ch.hold_ms++;
             if (s_ch.hold_ms >= CH_ARRIVE_MS) {
                 s_ch.arrived = true;
@@ -354,6 +408,13 @@ void chassis_tick(void)
             }
         } else {
             s_ch.hold_ms = 0;
+
+            /* 位置已到、速度已小, 但航向还没转到位: 停止平移, 原地补转 */
+            if ((edist < CH_TOL_MM) && ((ch_fabs(vx) + ch_fabs(vy)) < 1.0f) &&
+                (heading_ok == 0u)) {
+                vx = vy = 0.0f;
+                s_ch.vx = s_ch.vy = 0.0f;
+            }
         }
     }
     else /* CHASSIS_TURNING: 原地转, 先把线速度平滑卸到 0 */
@@ -449,5 +510,6 @@ static void dbg_sync(void)
     g_chassis_dbg.ready   = s_ch.ready ? 1u : 0u;
     g_chassis_dbg.arrived = s_ch.arrived ? 1u : 0u;
     g_chassis_dbg.gyro_ok = s_ch.gyro_ok ? 1u : 0u;
+    g_chassis_dbg.heading_act = s_ch.heading_act;
     g_chassis_dbg.ticks   = s_ch.ticks;
 }

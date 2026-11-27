@@ -31,20 +31,21 @@
 /* ================= 可调参数(只改这一段) ================= */
 
 /* ---- 平移: 梯形速度规划(匀加速 -> 匀速 -> 匀减速) ---- */
-#define CH_V_MAX_MM        200.0f    /* 匀速段最高速度 mm/s        */
-#define CH_A_MAX_MM        100.0f    /* 加/减速度 mm/s^2(对齐 Robot) */
+#define CH_V_MAX_MM        250.0f    /* 匀速段最高速度 mm/s(单轮上限 350, 250 给转向留余量) */
+#define CH_A_MAX_MM        120.0f    /* 加/减速度 mm/s^2(提速后先取 120, 实测稳了再往 150 推) */
 #define CH_V_MIN_MM         25.0f    /* 起步速度: 跳过步进低速死区(对齐 Robot 的 MIN_SPEED) */
 #define CH_TOL_MM            0.3f    /* 平移到位容差 mm(0.3mm≈4 步; 1.0mm 会让每段多留 0.9mm 残差) */
 
 /* ---- 转向 / 平移锁车头: 角度闭环(原地转向用梯形规划, 锁车头用线性比例) ---- */
-#define CH_W_MAX_DPS        60.0f    /* 原地转向最高角速度 deg/s: 90 时轮速需求 345mm/s,
-                                      * 已顶到 MECANUM_WHEEL_MAX_MM_S(350) 的 98.7% -> 打滑/失步/过冲;
-                                      * 降到 60 -> 230mm/s, 留足余量 */
+#define CH_W_MAX_DPS        70.0f    /* 原地转向/边走边转最高角速度 deg/s: 轮速附加量约 3.8mm/s
+                                      * 每 deg/s, 70°/s 约 268mm/s; 90°/s 已顶到纯转向的
+                                      * MECANUM_WHEEL_MAX_MM_S(350) 上限, 所以留在这里 */
 #define CH_W_MIN_DPS         5.0f    /* 转向起步角速度 deg/s(对齐 Robot) */
 #define CH_W_HOLD_DPS       25.0f    /* 平移锁车头的纠偏上限 deg/s  */
 #define CH_HOLD_KP           4.0f    /* 平移锁车头比例增益 1/s(立即响应, 抗扰动用) */
-#define CH_A_ROT_DPS2       90.0f    /* 角加速度 deg/s^2(对齐 Robot 折中值) */
+#define CH_A_ROT_DPS2      100.0f    /* 角加速度 deg/s^2 */
 #define CH_TOL_DEG           0.2f    /* 角度到位容差 deg(别给 0.1: 实车陀螺 yaw 抖动 ±0.05~0.1°) */
+#define CH_MOVEH_TOL_DEG     1.0f    /* 边走边转时的航向容差 deg(到站后爪子精对准仍用 CH_TOL_DEG) */
 
 /* ---- 到位判定 ---- */
 #define CH_ARRIVE_MS        20u      /* 连续满足多少拍(1ms/拍)才算到位 */
@@ -73,6 +74,7 @@ typedef struct {
     uint8_t ready;
     uint8_t arrived;
     uint8_t gyro_ok;
+    uint8_t heading_act;            /* 1 = 当前平移带目标航向(边走边转) */
     uint32_t ticks;
 } Chassis_Debug;
 
@@ -90,6 +92,8 @@ void  chassis_set_gyro_status(bool ok);
 
 /* 两个正交指令: 非阻塞, 返回 true 表示已到位 */
 bool  chassis_move_to(float x_mm, float y_mm);
+/* 平移的同时把车头转到 theta_deg(边走边转); 到位要求位置和航向都进容差 */
+bool  chassis_move_to_heading(float x_mm, float y_mm, float theta_deg);
 bool  chassis_headturn(float theta_deg);
 
 void  chassis_stop(void);

@@ -32,8 +32,8 @@
 #define MECANUM_NUM  4
 
 /* ---- 车体几何(按实车改) ---- */
-#define MECANUM_LX_MM             83.0f    /* 半轴距: 中心到前/后轮 */
-#define MECANUM_LY_MM            108.0f    /* 半轮距: 中心到左/右轮 */
+#define MECANUM_LX_MM             105.0f    /* 半轴距: 中心到前/后轮 */
+#define MECANUM_LY_MM            115.0f    /* 半轮距: 中心到左/右轮 */
 #define MECANUM_WHEEL_R_MM        37.5f    /* 麦轮半径 */
 
 /* ---- 步进参数(轮速 <-> 步频换算) ---- */

@@ -368,6 +368,12 @@ static void gc_run_step(TickType_t now)
 
       s_dir = gc_seg_dir(x0, y0, x1, y1);              /* 场地系绝对方向 */
 
+      if (GC_MOVE_TURN_ENABLE != 0)
+      {
+        s_ex = EX_MOVE;                                /* 边走边转: 方向已锁存, 直接进平移 */
+        return;
+      }
+
       if ((s_t_step != s_step) || (s_t_pt != s_pt))    /* 本子段第一拍: 下发第 1 小步 */
       {
         th   = gc_head_now();
@@ -406,7 +412,18 @@ static void gc_run_step(TickType_t now)
   /* ---------- 6) 平移 ---------- */
   if (s_ex == EX_MOVE)
   {
-    if (!chassis_move_to((float)x1, (float)y1)) return;   /* 还在走 */
+    uint8_t arrived;
+
+    if ((GC_MOVE_TURN_ENABLE != 0) && (strafe == 0u))
+    {
+      /* 平移 + 同时把车头转到本段方向(边加速边转) */
+      arrived = chassis_move_to_heading((float)x1, (float)y1, s_dir) ? 1u : 0u;
+    }
+    else
+    {
+      arrived = chassis_move_to((float)x1, (float)y1) ? 1u : 0u;
+    }
+    if (arrived == 0u) return;                            /* 还在走 */
 
     if ((s_pt + 1u) < (uint8_t)cnt)
     {
