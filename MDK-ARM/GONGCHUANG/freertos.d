@@ -53,4 +53,5 @@ gongchuang\freertos.o: ../Core/Inc/hwt101.h
 gongchuang\freertos.o: ../Core/Inc/usart.h
 gongchuang\freertos.o: ../Core/Inc/gc_config.h
 gongchuang\freertos.o: ../Core/Inc/path_plan.h
+gongchuang\freertos.o: ../Core/Inc/uart_tx.h
 gongchuang\freertos.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\math.h

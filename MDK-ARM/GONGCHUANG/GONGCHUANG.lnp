@@ -16,6 +16,7 @@
 "gongchuang\stepper.o"
 "gongchuang\system_stm32f4xx.o"
 "gongchuang\chassis.o"
+"gongchuang\uart_tx.o"
 "gongchuang\stm32f4xx_hal_tim.o"
 "gongchuang\stm32f4xx_hal_tim_ex.o"
 "gongchuang\stm32f4xx_hal_rcc.o"

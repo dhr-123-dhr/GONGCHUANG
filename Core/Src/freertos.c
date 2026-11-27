@@ -31,6 +31,7 @@
 #include "usart.h"      /* huart3 = HWT101(USART3) */
 #include "gc_config.h"
 #include "path_plan.h"
+#include "uart_tx.h"    /* 串口屏/陀螺指令的非阻塞 DMA 发送 */
 #include <math.h>
 /* USER CODE END Includes */
 
@@ -51,9 +52,6 @@
  *   绝不能在 chassisTask 里做任何阻塞操作, 否则 1ms 节拍崩掉。
  */
 #define BRINGUP_MODE       2
-
-/* 1 = 每秒把陀螺/航向诊断刷到串口屏 t1 (调试用; 正式跑图改 0) */
-#define GC_T1_DIAG         1
 
 #define STRAIGHT_MM         500.0f    /* mode 1: 直走距离 mm   */
 #define STRAIGHT_SPEED_MM_S 100.0f    /* mode 1: 直走速度 mm/s */
@@ -82,10 +80,6 @@ const osThreadAttr_t gyroTask_attributes = {
   .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityHigh,
 };
-
-#if (GC_T1_DIAG)
-static TickType_t s_t_diag;        /* t1 诊断刷新节拍 */
-#endif
 
 #if (BRINGUP_MODE == 2)
 /* ============ 路径执行器状态(命令层, 最低优先级) ============
@@ -132,9 +126,7 @@ static float   gc_seg_dir(int16_t x0, int16_t y0, int16_t x1, int16_t y1);
 static float   gc_boot_heading(int16_t sx, int16_t sy);
 static uint8_t gc_claw_angle(uint8_t act, float *ang);
 static void    gc_run_step(TickType_t now);
-#if (GC_T1_DIAG)
-static void    gc_send_diag(void);
-#endif
+static void    gc_theta_tick(void);      /* 10Hz: 把场地系航向刷到屏 t1 */
 /* USER CODE END FunctionPrototypes */
 
 void StartDefaultTask(void *argument);
@@ -214,20 +206,18 @@ void StartDefaultTask(void *argument)
 
     gc_run_step(now);
 
-#if (GC_T1_DIAG)
-    if ((TickType_t)(now - s_t_diag) >= pdMS_TO_TICKS(1000))
-    {
-      s_t_diag = now;
-      gc_send_diag();
-    }
-#endif
+    UartTx_Tick();             /* 串口 DMA 发送卡死保护(正常时不做事) */
+
+    gc_theta_tick();           /* 10Hz: 场地系航向刷到 t1(路径保持窗口内不发) */
 
     osDelay(1);                /* 1ms 轮询; 优先级最低, 不抢控制环 */
   }
 #else
   for (;;)
   {
-    osDelay(1000);    /* mode 1: 命令层不参与 */
+    UartTx_Tick();    /* 保持 DMA 发送队列的卡死保护 */
+    gc_theta_tick();  /* 10Hz 航向显示 */
+    osDelay(100);     /* mode 1: 命令层不参与, 保留 10Hz 刷新节拍 */
   }
 #endif
   /* USER CODE END StartDefaultTask */
@@ -274,57 +264,6 @@ static uint8_t gc_claw_angle(uint8_t act, float *ang)
   default:                               return 0u;
   }
 }
-
-#if (GC_T1_DIAG)
-/* ---- t1 诊断: 不用调试器, 直接把关键量刷到串口屏 ----
- * g=gyro_ok  r=MPU6050_Init返回码(0好/1=I2C无应答/其它=芯片ID或寄存器错)
- * z=陀螺Z原始值(手转车应变化)  h=当前航向  t=目标航向  o=航向环输出deg/s
- * y=喂入角速度deg/s  c=底盘状态(0/1/2)  e=执行器状态  step-pt=第几步第几子段
- * (角度一律 x10 用整数显示, 不依赖 printf) */
-static char* gc_put_i(char *p, int32_t v)
-{
-  char     tmp[12];
-  uint8_t  k = 0;
-  uint32_t u, q;
-
-  if (v < 0) { *p++ = '-'; u = (uint32_t)(-(v + 1)) + 1u; }
-  else       { u = (uint32_t)v; }
-
-  if (u == 0u) { *p++ = '0'; return p; }
-  while (u > 0u)
-  {
-    q = u / 10u;
-    tmp[k++] = (char)('0' + (u - q * 10u));
-    u = q;
-  }
-  while (k > 0u) { *p++ = tmp[--k]; }
-  return p;
-}
-
-static void gc_send_diag(void)
-{
-  char            buf[96];
-  char           *p = buf;
-
-
-  *p++ = 'g'; p = gc_put_i(p, (int32_t)g_chassis_dbg.gyro_ok);
-  *p++ = ' '; *p++ = 'o'; p = gc_put_i(p, HWT101_IsOnline() ? 1 : 0);
-  *p++ = ' '; *p++ = 'k'; p = gc_put_i(p, (int32_t)HWT101_GetGoodCount());
-  *p++ = ' '; *p++ = 'b'; p = gc_put_i(p, (int32_t)HWT101_GetBadCount());
-  *p++ = ' '; *p++ = 'h'; p = gc_put_i(p, (int32_t)(g_chassis_dbg.theta * 10.0f));
-  *p++ = ' '; *p++ = 't'; p = gc_put_i(p, (int32_t)(g_chassis_dbg.theta_t * 10.0f));
-  *p++ = ' '; *p++ = 'o'; p = gc_put_i(p, (int32_t)(g_chassis_dbg.omega_dps * 10.0f));
-  *p++ = ' '; *p++ = 'y'; p = gc_put_i(p, (int32_t)(g_chassis_dbg.yaw_rate * 10.0f));
-  *p++ = ' '; *p++ = 'c'; p = gc_put_i(p, (int32_t)g_chassis_dbg.state);
-  *p++ = ' '; *p++ = 'e'; p = gc_put_i(p, (int32_t)s_ex);
-  *p++ = ' '; p = gc_put_i(p, (int32_t)s_step);
-  *p++ = '-'; p = gc_put_i(p, (int32_t)s_pt);
-  *p = '\0';
-
-  PathPlan_SendText(buf);
-}
-
-#endif /* GC_T1_DIAG */
 
 /* 角度归一到 (-180,180] */
 static float gc_wrap180(float a)
@@ -501,6 +440,32 @@ static void gc_run_step(TickType_t now)
 
 /* 注: BRINGUP_MODE / 表已上移到文件头(USER CODE PD / Variables),
  *     因为命令层(现在在 defaultTask 里)要用到它们。 */
+
+/* ==================== t1 航向显示(两种模式共用) ==================== */
+static uint32_t s_t_theta;          /* 10Hz 刷新节拍(HAL_GetTick, ms) */
+
+/**
+ * @brief 每 100ms 把场地系航向刷到屏 t1(0.1° 精度)
+ * @note  t1 与路径串共用: 路径/ERR 刚上屏时, 在 GC_PATH_HOLD_MS 内暂停
+ *        角度刷新, 让操作者有时间看清路径; 之后角度接管并保持 10Hz.
+ *        陀螺离线时显示 "---".
+ */
+static void gc_theta_tick(void)
+{
+  uint32_t now = HAL_GetTick();
+  float    th;
+  int32_t  d10;
+
+  if ((uint32_t)(now - s_t_theta) < 100u) return;   /* 固定 100ms 节拍 */
+  s_t_theta = now;
+
+  /* 路径/错误文本的保持窗口: 期间不刷新角度 */
+  if ((int32_t)(now - PathPlan_GetLastEventTick()) < (int32_t)GC_PATH_HOLD_MS) return;
+
+  chassis_get_pose(0, 0, &th);
+  d10 = (int32_t)((th >= 0.0f) ? (th * 10.0f + 0.5f) : (th * 10.0f - 0.5f));
+  PathPlan_SendTheta(d10, HWT101_IsOnline() ? 1u : 0u);
+}
 
 #if (BRINGUP_MODE == 1)
 

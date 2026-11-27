@@ -37,4 +37,5 @@ gongchuang\hwt101.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_uart.h
 gongchuang\hwt101.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdbool.h
 gongchuang\hwt101.o: ../Core/Inc/usart.h
 gongchuang\hwt101.o: ../Core/Inc/path_plan.h
+gongchuang\hwt101.o: ../Core/Inc/uart_tx.h
 gongchuang\hwt101.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\math.h

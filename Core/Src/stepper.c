@@ -33,11 +33,11 @@ static const Stepper_Bind s_bind[STEPPER_NUM] = {
     /* M1 左前: PA5 / TIM2_CH1 / DIR PB1  */
     { &htim2,  TIM_CHANNEL_1, GPIOB, GPIO_PIN_1, GPIOA,  5, 0 },
     /* M2 右前: PA6 / TIM3_CH1 / DIR PC4  */
-    { &htim3,  TIM_CHANNEL_1, GPIOC, GPIO_PIN_4, GPIOA,  6, 0 },
+    { &htim3,  TIM_CHANNEL_1, GPIOC, GPIO_PIN_4, GPIOA,  6, 1 },
     /* M3 左后: PB14 / TIM12_CH1 / DIR PC5 */
     { &htim12, TIM_CHANNEL_1, GPIOC, GPIO_PIN_5, GPIOB, 14, 0 },
     /* M4 右后: PA2 / TIM9_CH1 / DIR PC0  */
-    { &htim9,  TIM_CHANNEL_1, GPIOC, GPIO_PIN_0, GPIOA,  2, 0 },
+    { &htim9,  TIM_CHANNEL_1, GPIOC, GPIO_PIN_0, GPIOA,  2, 1 },
 };
 
 /* ---- 运行状态 ---- */

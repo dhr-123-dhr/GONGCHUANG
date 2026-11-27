@@ -29,6 +29,8 @@
 #include "path_plan.h"
 #include "usart.h"      /* 使用 huart4(UART4 = 淘晶驰串口屏, 115200 8N1) 发送数据 */
 #include "hwt101.h"     /* 串口屏接收统一由 hwt101.c 的 UART4 中断回调分发 */
+#include "uart_tx.h"    /* 非阻塞 DMA 发送(环形队列), 中断里调用也不会阻塞 */
+#include "gc_config.h"  /* GC_PATH_HOLD_MS: 路径显示后的角度保持窗口 */
 #include <string.h>
 
 /* ==========================================================================
@@ -92,6 +94,7 @@ static int16_t  step_count;                  /* 实际步数(无解的步已被�
 
 static char     stop_text[HMI_T1_BUF_LEN];   /* 屏 t1 内容: 全路径节点号串 + 路网总长 */
 static uint16_t plan_seq;                    /* 每次成功生成路径 +1(外部用它检测"新计划") */
+static uint32_t s_last_evt_tick;             /* 路径/ERR 最近一次上屏时刻(ms) */
 static char     frame_buf[FRAME_BUF_LEN];    /* $STEP 帧缓冲 */
 
 /* 全路径节点序列: 整个任务依次经过的所有路网节点(相邻重复已去重)
@@ -617,7 +620,9 @@ const char* PathPlan_GetStepFrame(int16_t i)
     return frame_buf;
 }
 
-/* 向淘晶驰串口屏发一条: t1.txt="xxx" + 结束符 */
+/* 向淘晶驰串口屏发一条: t1.txt="xxx" + 结束符
+ * 注意: 走 UART4 的 DMA 环形队列, 整条入队后立即返回, 不阻塞调用方;
+ *       队列满时整条丢弃(不会发出半截报文). */
 void PathPlan_SendText(const char *txt)
 {
     char  out[HMI_T1_BUF_LEN + 24];
@@ -628,7 +633,50 @@ void PathPlan_SendText(const char *txt)
     p = put_str(p, txt);
     p = put_str(p, "\"");
     p = put_str(p, HMI_END);         /* 默认 "\r\n" */
-    (void)HAL_UART_Transmit(&huart4, (uint8_t *)out, (uint16_t)(p - out), 100);
+    (void)UartTx_Send(&huart4, (const uint8_t *)out, (uint16_t)(p - out));
+}
+
+/* 事件文本(路径/ERR): 只发一次, 并记录时刻, 角度刷新据此保持 */
+static void hmi_send_event(const char *txt)
+{
+    s_last_evt_tick = HAL_GetTick();
+    PathPlan_SendText(txt);
+}
+
+/* t1 显示航向: deg10 = 角度 x10(0.1°); valid=0 时显示 "---" */
+void PathPlan_SendTheta(int32_t deg10, uint8_t valid)
+{
+    char     out[16];
+    char    *p = out;
+    uint32_t a;
+
+    if (valid == 0u)
+    {
+        PathPlan_SendText("---");
+        return;
+    }
+
+    if (deg10 < 0)
+    {
+        *p++ = '-';
+        a = (uint32_t)(-(deg10 + 1)) + 1u;
+    }
+    else
+    {
+        a = (uint32_t)deg10;
+    }
+
+    p = put_int(p, (int32_t)(a / 10u));
+    *p++ = '.';
+    *p++ = (char)('0' + (a % 10u));
+    *p = '\0';
+
+    PathPlan_SendText(out);
+}
+
+uint32_t PathPlan_GetLastEventTick(void)
+{
+    return s_last_evt_tick;
 }
 
 /* ==========================================================================
@@ -640,11 +688,11 @@ uint8_t PathPlan_RunTask(void)
 {
     if (!build_task())
     {
-        PathPlan_SendText("ERR");               /* 起点/终点不可用 -> 整任务作废 */
+        hmi_send_event("ERR");               /* 起点/终点不可用 -> 整任务作废 */
         return 0;
     }
     build_stop_text();
-    PathPlan_SendText(stop_text);
+    hmi_send_event(stop_text);
     plan_seq++;
     return 1;
 }
@@ -656,12 +704,12 @@ uint8_t PathPlan_RunOneLeg(void)
 
     if (!have_start || !have_goal)
     {
-        PathPlan_SendText("ERR");
+        hmi_send_event("ERR");
         return 0;
     }
     if (!snap_node(start_x, start_y, &s) || !snap_node(goal_x, goal_y, &g))
     {
-        PathPlan_SendText("ERR");
+        hmi_send_event("ERR");
         return 0;
     }
     step_count   = 0;
@@ -670,11 +718,11 @@ uint8_t PathPlan_RunOneLeg(void)
     if (!add_step(ACT_START, s, g, 1, 1))
     {
         step_count = 0;
-        PathPlan_SendText("NO_PATH");           /* 该段无通路 */
+        hmi_send_event("NO_PATH");           /* 该段无通路 */
         return 0;
     }
     build_stop_text();
-    PathPlan_SendText(stop_text);
+    hmi_send_event(stop_text);
     plan_seq++;
     return 1;
 }
@@ -830,7 +878,7 @@ static void packet_finish(void)
 
     if (pkt_err || !ok)
     {
-        PathPlan_SendText("ERR");                    /* 整包作废 */
+        hmi_send_event("ERR");                    /* 整包作废 */
     }
     else
     {
@@ -961,6 +1009,7 @@ void PathPlan_Init(void)
     pkt_err    = 0;
     pkt_new    = 0;
     last_tick  = HAL_GetTick();
+    s_last_evt_tick = HAL_GetTick() - (GC_PATH_HOLD_MS + 1000u);  /* 上电立即允许角度刷新 */
 
     pkt_have_start = 0;
     pkt_have_goal  = 0;
@@ -971,6 +1020,7 @@ void PathPlan_Init(void)
 
     (void)YELLOW_BLOCK;                      /* 4 个黄块仅作地图记录, 不参与 A* */
 
+    UartTx_Init(&huart4);                    /* 串口屏发送走 DMA(必须在首次发送前) */
     PathPlan_StartRxDma();                   /* 启动串口屏接收(UART4 中断) */
 }
 

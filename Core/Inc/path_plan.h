@@ -39,7 +39,7 @@
 #define ACT_BACK        5        /* 返回/结束: 终点启停区 */
 
 /* ===================== 淘晶驰串口屏 ===================== */
-#define HMI_T1          "t1"     /* 文本控件名 */
+#define HMI_T1          "t1"     /* 文本控件名(路径串/ERR 与航向共用) */
 /* 数据包结束符: 必须与屏工程(工创串口屏.HMI)里的"结束符"设置一致!
  * 该屏工程设的是 FF FF FF -> 这里用 "\xFF\xFF\xFF"
  * (若以后把屏工程改成 \r\n, 这里改回 "\r\n" 即可) */
@@ -99,5 +99,10 @@ const char* PathPlan_GetStepFrame(int16_t i);           /* $STEP,动作码,点�
 const char* PathPlan_GetStopText(void);                 /* 屏 t1 内容: 全路径节点号(1~9,"-"连接) + 总长 */
 
 void    PathPlan_SendText(const char *txt);             /* 向串口屏发一条 t1.txt="..." */
+
+/* 航向显示(与路径共用 t1): deg10 = 角度 x10, valid=0 时显示 "---" */
+void    PathPlan_SendTheta(int32_t deg10, uint8_t valid);
+/* 最后一次"路径/错误"文本的发送时刻(HAL_GetTick), 供角度刷新做保持窗口 */
+uint32_t PathPlan_GetLastEventTick(void);
 
 #endif /* __PATH_PLAN_H */

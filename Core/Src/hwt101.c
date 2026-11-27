@@ -8,6 +8,7 @@
 #include "hwt101.h"
 #include "usart.h"       /* huart3(IMU) / huart4(串口屏) */
 #include "path_plan.h"    /* PathPlan_OnRxByte: 同一个 UART 回调里按外设分发 */
+#include "uart_tx.h"      /* 指令发送走 USART3 的 DMA 环形队列, 不阻塞 */
 #include <math.h>
 
 /* ---- 接收 ---- */
@@ -44,9 +45,16 @@ static void hwt_frame_done(void)
     if (s_type == HWT101_TYPE_ANGLE)
     {
         float y = ((float)hwt_le16(&s_buf[4]) / 32768.0f) * 180.0f;   /* DATA3 = Yaw */
+        float d = y - s_yaw;
 
-        /* 单帧突变保护: 200Hz 下正常一帧最多转 0.5 度, 跳变 30 度必是坏帧 */
-        if (s_have_yaw && (fabsf(y - s_yaw) > HWT101_JUMP_DEG))
+        /* 跨 ±180 时 yaw 会回绕(例如 -179.9 -> +179.5), 差值必须先归一到
+         * (-180,180], 否则会被当成 ~360 度的坏帧, 连续被丢后判离线
+         * (屏上就从角度变成 "---"). 归一后仍超过 HWT101_JUMP_DEG 才是真突变
+         * (200Hz 下正常一帧最多转 0.5 度). */
+        while (d >   180.0f) d -= 360.0f;
+        while (d <= -180.0f) d += 360.0f;
+
+        if (s_have_yaw && (fabsf(d) > HWT101_JUMP_DEG))
         {
             s_bad++;
             return;
@@ -147,7 +155,9 @@ void HWT101_Tick(void)
 
 /**
   * @brief 底层发一条 5 字节写指令: FF AA reg L H
-  * @note  发送是阻塞的(5 字节 @115200 约 0.5ms), 只在初始化/零偏切换时调用
+  * @note  走 USART3 的 DMA 环形队列(整条入队后立即返回), 只在初始化/零偏
+  *        切换时调用; 随后的 HAL_Delay(2) 保证指令之间的最小间隔
+  *        (5 字节 @115200 约 0.43ms, 队列最坏两条也不到 1ms).
   */
 void HWT101_SendCmd(uint8_t reg, uint16_t val)
 {
@@ -161,7 +171,7 @@ void HWT101_SendCmd(uint8_t reg, uint16_t val)
     f[3] = (uint8_t)(val & 0x00FFu);
     f[4] = (uint8_t)((val >> 8) & 0x00FFu);
 
-    (void)HAL_UART_Transmit(s_uart, f, 5u, 20u);
+    (void)UartTx_Send(s_uart, f, 5u);
     HAL_Delay(2);                            /* 指令之间留最小间隔 */
 }
 
@@ -197,6 +207,7 @@ void HWT101_Init(UART_HandleTypeDef *huart)
     uint32_t t0;
 
     s_uart     = huart;
+    UartTx_Init(huart);                      /* 指令发送走 DMA(先于任何 SendCmd) */
     s_st       = 0u;
     s_type     = 0u;
     s_idx      = 0u;

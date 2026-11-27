@@ -46,6 +46,10 @@
 #define GC_TURN_SKIP_DEG     1.0f    /* 航向差小于此值就不转向(省时间) */
 #define GC_MOVE_TIMEOUT_MS  30000u   /* 单个子段超时保护(卡住就放弃整条任务) */
 
+/* 屏 t1 共用: 路径/ERR 各发一次后, 暂停角度刷新这么久(ms), 便于看清路径.
+ * 默认与 GC_RUN_DELAY_MS 一致: 正好覆盖"路径上屏 -> 车启动"的等待窗口. */
+#define GC_PATH_HOLD_MS     2000u
+
 /* ==================== 5) 串口屏(USART6 = PC6/PC7) ==================== */
 #define GC_UART_BAUD       115200u   /* 与淘晶驰串口屏一致 */
 

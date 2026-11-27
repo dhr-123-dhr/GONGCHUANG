@@ -470,6 +470,11 @@
               <FileType>1</FileType>
               <FilePath>..\Core\Src\chassis.c</FilePath>
             </File>
+            <File>
+              <FileName>uart_tx.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\uart_tx.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

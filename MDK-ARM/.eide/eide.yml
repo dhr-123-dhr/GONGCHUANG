@@ -36,6 +36,7 @@ virtualFolder:
                 - path: ../Core/Src/path_plan.c
                 - path: ../Core/Src/stepper.c
                 - path: ../Core/Src/chassis.c
+                - path: ../Core/Src/uart_tx.c
               folders: []
     - name: Drivers
       files: []
