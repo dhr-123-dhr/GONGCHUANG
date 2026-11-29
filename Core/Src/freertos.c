@@ -420,6 +420,21 @@ static void gc_run_step(TickType_t now)
 
     if ((GC_MOVE_TURN_ENABLE != 0) && (strafe == 0u))
     {
+      /* 路过中间节点不停车: 本步还有下一个点, 距当前点足够近就提前切目标 */
+      if ((GC_PASS_ENABLE != 0) && ((s_pt + 1u) < (uint8_t)cnt))
+      {
+        float px, py, pth, rem;
+
+        chassis_get_pose(&px, &py, &pth);
+        rem = sqrtf((x1 - px) * (x1 - px) + (y1 - py) * (y1 - py));
+        if (rem < (float)GC_PASS_LOOKAHEAD_MM)
+        {
+          s_pt++;
+          s_ex = EX_TURN;       /* 下一拍 EX_TURN 锁存新方向后立刻回 EX_MOVE, 不停车 */
+          return;
+        }
+      }
+
       /* 进站预转: 只在本步最后一段、且该动作有爪子角度时启用 */
       if ((GC_PREALIGN_ENABLE != 0) && (s_pre_on == 0u) &&
           (s_pt == (uint8_t)(cnt - 1)))

@@ -3,7 +3,7 @@
 <title>Static Call Graph - [GONGCHUANG\GONGCHUANG.axf]</title></head>
 <body><HR>
 <H1>Static Call Graph for image GONGCHUANG\GONGCHUANG.axf</H1><HR>
-<BR><P>#&#060CALLGRAPH&#062# ARM Linker, 5060528: Last Updated: Sun Nov 29 21:52:15 2026
+<BR><P>#&#060CALLGRAPH&#062# ARM Linker, 5060528: Last Updated: Sun Nov 29 22:39:45 2026
 <BR><P>
 <H3>Maximum Stack Usage =        444 bytes + Unknown(Functions without stacksize, Cycles, Untraceable Function Pointers)</H3><H3>
 Call chain for Maximum Stack Depth:</H3>
@@ -1571,7 +1571,7 @@ Global Symbols
 </UL>
 
 <P><STRONG><a name="[63]"></a>StartChassisTask</STRONG> (Thumb, 34 bytes, Stack size 24 bytes, freertos.o(i.StartChassisTask))
-<BR><BR>[Stack]<UL><LI>Max Depth = 192<LI>Call Chain = StartChassisTask &rArr; chassis_tick &rArr; ch_trap &rArr; __hardfp_sqrtf &rArr; __set_errno
+<BR><BR>[Stack]<UL><LI>Max Depth = 200<LI>Call Chain = StartChassisTask &rArr; chassis_tick &rArr; ch_trap &rArr; __hardfp_sqrtf &rArr; __set_errno
 </UL>
 <BR>[Calls]<UL><LI><a href="#[100]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;xTaskGetTickCount
 <LI><a href="#[104]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;vTaskDelayUntil
@@ -1961,8 +1961,8 @@ Global Symbols
 <BR>[Called By]<UL><LI><a href="#[106]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;gc_run_step
 </UL>
 
-<P><STRONG><a name="[101]"></a>chassis_tick</STRONG> (Thumb, 1170 bytes, Stack size 96 bytes, chassis.o(i.chassis_tick))
-<BR><BR>[Stack]<UL><LI>Max Depth = 168<LI>Call Chain = chassis_tick &rArr; ch_trap &rArr; __hardfp_sqrtf &rArr; __set_errno
+<P><STRONG><a name="[101]"></a>chassis_tick</STRONG> (Thumb, 1222 bytes, Stack size 104 bytes, chassis.o(i.chassis_tick))
+<BR><BR>[Stack]<UL><LI>Max Depth = 176<LI>Call Chain = chassis_tick &rArr; ch_trap &rArr; __hardfp_sqrtf &rArr; __set_errno
 </UL>
 <BR>[Calls]<UL><LI><a href="#[131]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;dbg_sync
 <LI><a href="#[12d]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;ch_trap
@@ -2468,7 +2468,7 @@ Global Symbols
 <H3>
 Local Symbols
 </H3>
-<P><STRONG><a name="[13f]"></a>gc_claw_angle</STRONG> (Thumb, 42 bytes, Stack size 0 bytes, freertos.o(i.gc_claw_angle))
+<P><STRONG><a name="[13f]"></a>gc_claw_angle</STRONG> (Thumb, 50 bytes, Stack size 0 bytes, freertos.o(i.gc_claw_angle))
 <BR><BR>[Called By]<UL><LI><a href="#[106]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;gc_run_step
 </UL>
 
@@ -2476,8 +2476,8 @@ Local Symbols
 <BR><BR>[Called By]<UL><LI><a href="#[106]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;gc_run_step
 </UL>
 
-<P><STRONG><a name="[106]"></a>gc_run_step</STRONG> (Thumb, 802 bytes, Stack size 72 bytes, freertos.o(i.gc_run_step))
-<BR><BR>[Stack]<UL><LI>Max Depth = 188<LI>Call Chain = gc_run_step &rArr; HWT101_BiasStart &rArr; HWT101_SendCmd &rArr; UartTx_Send &rArr; tx_kick &rArr; HAL_UART_Transmit_DMA &rArr; HAL_DMA_Start_IT &rArr; DMA_SetConfig
+<P><STRONG><a name="[106]"></a>gc_run_step</STRONG> (Thumb, 882 bytes, Stack size 64 bytes, freertos.o(i.gc_run_step))
+<BR><BR>[Stack]<UL><LI>Max Depth = 180<LI>Call Chain = gc_run_step &rArr; HWT101_BiasStart &rArr; HWT101_SendCmd &rArr; UartTx_Send &rArr; tx_kick &rArr; HAL_UART_Transmit_DMA &rArr; HAL_DMA_Start_IT &rArr; DMA_SetConfig
 </UL>
 <BR>[Calls]<UL><LI><a href="#[135]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;chassis_stop
 <LI><a href="#[134]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;chassis_set_pose

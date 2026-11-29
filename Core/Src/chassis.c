@@ -355,9 +355,10 @@ void chassis_tick(void)
     else if ((s_ch.state == CHASSIS_MOVING) && (s_ch.heading_act != 0u) &&
              (ch_fabs(e_th) > CH_MOVEH_TOL_DEG))
     {
-        /* 边走边转: 航向误差大时用梯形把车头转过去, 与平移并行 */
+        /* 边走边转: 航向误差大时用梯形把车头转过去, 与平移并行.
+         * 角速度上限用 CH_MOVEH_W_MAX_DPS(低于原地转向), 避免把轮速预算吃光 */
         omega_dps = ch_trap(s_ch.omega_dps, e_th, CH_MOVEH_TOL_DEG,
-                            CH_W_MAX_DPS, CH_A_ROT_DPS2, CH_W_MIN_DPS, dt);
+                            CH_MOVEH_W_MAX_DPS, CH_A_ROT_DPS2, CH_W_MIN_DPS, dt);
     }
     else
     {
@@ -379,14 +380,25 @@ void chassis_tick(void)
         if (edist > 1e-3f) {
             float dirx = ex / edist;
             float diry = ey / edist;
-            /* 当前速度在误差方向上的投影 -> 梯形 -> 再按方向分解。
-             * 垂直分量丢弃, 所以走的就是两点之间的直线。 */
-            float v_now = s_ch.vx * dirx + s_ch.vy * diry;
+            /* 用当前"速度大小"作为梯形规划的起点, 而不是它在新方向上的投影。
+             * 投影在过弯时会近似为 0, 会把速度直接归零; 用速度大小则能带着
+             * 速度进入下一段, 方向由下面的矢量限幅平滑旋转过去。 */
+            float v_now = sqrtf(s_ch.vx * s_ch.vx + s_ch.vy * s_ch.vy);
             float v_new = ch_trap(v_now, edist, CH_TOL_MM,
                                   CH_V_MAX_MM, CH_A_MAX_MM, CH_V_MIN_MM, dt);
+            float dvx = v_new * dirx - s_ch.vx;
+            float dvy = v_new * diry - s_ch.vy;
+            float dv  = sqrtf(dvx * dvx + dvy * dvy);
+            float dv_lim = CH_A_VEC_MM * dt;
 
-            s_ch.vx = v_new * dirx;
-            s_ch.vy = v_new * diry;
+            /* 速度矢量限幅: 目标方向突变时让速度方向连续旋转(过弯不停车) */
+            if (dv > dv_lim) {
+                float k = dv_lim / dv;
+                dvx *= k;
+                dvy *= k;
+            }
+            s_ch.vx += dvx;
+            s_ch.vy += dvy;
         } else {
             s_ch.vx = s_ch.vy = 0.0f;
         }

@@ -23,7 +23,7 @@
 
 #define GC_STOP2_X          2250
 #define GC_STOP2_Y           150
-#define GC_STOP2_TH         90.0f    /* 右下角: 车头朝上 */
+#define GC_STOP2_TH         -                                  90.0f    /* 右下角: 车头朝上 */
 
 #define GC_STOP_MATCH_TOL    150     /* 屏发来的 START 坐标匹配启停区的容差(mm) */
 
@@ -32,7 +32,7 @@
 #define GC_ANGLE_RAW         0.0f    /* 原料区  (1110,2315) -> 朝右 */
 #define GC_ANGLE_ROUGH       180.0f    /* 粗加工区(1200,  75) -> 朝右 */
 #define GC_ANGLE_TMP       90.0f    /* 暂存区  (  75,1200) -> 朝左 */
-#define GC_ANGLE_QR          90.0f    /* 二维码  (2400,1200) -> 朝右 */
+#define GC_ANGLE_QR          -90.0f    /* 二维码  (2400,1200) -> 朝右 */
 
 /* ==================== 3) 行走策略 ====================
  * 路网段: 900mm 长, 必须先转向再前进(零平移), 否则打滑误差爆炸。
@@ -41,6 +41,11 @@
 #define GC_ACCESS_STRAFE     1       /* 1 = 接入/驶出段用平移(不转向) */
 #define GC_NET_STRAFE        0       /* 0 = 路网段必须先转向再前进 */
 #define GC_MOVE_TURN_ENABLE  1       /* 1 = 路网段边走边转(平移同时转到本段方向) */
+
+/* 路过中间节点不停车: 距节点小于这个距离就把目标切到下一个点,
+ * 车身带着速度过弯(配合 chassis 里的速度矢量限幅). */
+#define GC_PASS_ENABLE        1
+#define GC_PASS_LOOKAHEAD_MM 150u
 
 /* ==================== 4) 执行时序 ==================== */
 #define GC_RUN_DELAY_MS     2000u    /* 路径算完后等多久自动开跑(ms) */
