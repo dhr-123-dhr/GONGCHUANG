@@ -31,19 +31,19 @@
 /* ================= 可调参数(只改这一段) ================= */
 
 /* ---- 平移: 梯形速度规划(匀加速 -> 匀速 -> 匀减速) ---- */
-#define CH_V_MAX_MM        250.0f    /* 匀速段最高速度 mm/s(单轮上限 350, 250 给转向留余量) */
-#define CH_A_MAX_MM        120.0f    /* 加/减速度 mm/s^2(提速后先取 120, 实测稳了再往 150 推) */
+#define CH_V_MAX_MM        300.0f    /* 匀速段最高速度 mm/s(单轮上限 350, 300 给转向留余量) */
+#define CH_A_MAX_MM        150.0f    /* 加/减速度 mm/s^2(第一级, 实测稳了再往 180 推) */
 #define CH_V_MIN_MM         25.0f    /* 起步速度: 跳过步进低速死区(对齐 Robot 的 MIN_SPEED) */
 #define CH_TOL_MM            0.3f    /* 平移到位容差 mm(0.3mm≈4 步; 1.0mm 会让每段多留 0.9mm 残差) */
 
 /* ---- 转向 / 平移锁车头: 角度闭环(原地转向用梯形规划, 锁车头用线性比例) ---- */
-#define CH_W_MAX_DPS        70.0f    /* 原地转向/边走边转最高角速度 deg/s: 轮速附加量约 3.8mm/s
-                                      * 每 deg/s, 70°/s 约 268mm/s; 90°/s 已顶到纯转向的
+#define CH_W_MAX_DPS        80.0f    /* 原地转向/边走边转最高角速度 deg/s: 轮速附加量约 3.8mm/s
+                                      * 每 deg/s, 80°/s 约 306mm/s; 90°/s 已顶到纯转向的
                                       * MECANUM_WHEEL_MAX_MM_S(350) 上限, 所以留在这里 */
 #define CH_W_MIN_DPS         5.0f    /* 转向起步角速度 deg/s(对齐 Robot) */
 #define CH_W_HOLD_DPS       25.0f    /* 平移锁车头的纠偏上限 deg/s  */
 #define CH_HOLD_KP           4.0f    /* 平移锁车头比例增益 1/s(立即响应, 抗扰动用) */
-#define CH_A_ROT_DPS2      100.0f    /* 角加速度 deg/s^2 */
+#define CH_A_ROT_DPS2      120.0f    /* 角加速度 deg/s^2 */
 #define CH_TOL_DEG           0.2f    /* 角度到位容差 deg(别给 0.1: 实车陀螺 yaw 抖动 ±0.05~0.1°) */
 #define CH_MOVEH_TOL_DEG     1.0f    /* 边走边转时的航向容差 deg(到站后爪子精对准仍用 CH_TOL_DEG) */
 

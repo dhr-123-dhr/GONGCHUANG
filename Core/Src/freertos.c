@@ -228,9 +228,11 @@ void StartDefaultTask(void *argument)
 
 #if (BRINGUP_MODE == 2)
 /* ==================== 路径执行器实现 ==================== */
-static TickType_t s_t_seg;   
+static TickType_t s_t_seg;
 static uint16_t   s_wd_step;      /* 看门狗记录的 (step, pt) */
 static uint8_t    s_wd_pt;
+static uint8_t    s_pre_on;       /* 1 = 本子段已进入进站预转 */
+static float      s_pre_ang;      /* 预转目标航向(爪子动作角) */
 
 static int16_t gc_iabs(int16_t v) { return (v < 0) ? (int16_t)(-v) : v; }
 
@@ -370,6 +372,7 @@ static void gc_run_step(TickType_t now)
 
       if (GC_MOVE_TURN_ENABLE != 0)
       {
+        s_pre_on = 0u;                                 /* 新子段: 预转重新判断 */
         s_ex = EX_MOVE;                                /* 边走边转: 方向已锁存, 直接进平移 */
         return;
       }
@@ -413,11 +416,42 @@ static void gc_run_step(TickType_t now)
   if (s_ex == EX_MOVE)
   {
     uint8_t arrived;
+    float   tgt_th = s_dir;
 
     if ((GC_MOVE_TURN_ENABLE != 0) && (strafe == 0u))
     {
-      /* 平移 + 同时把车头转到本段方向(边加速边转) */
-      arrived = chassis_move_to_heading((float)x1, (float)y1, s_dir) ? 1u : 0u;
+      /* 进站预转: 只在本步最后一段、且该动作有爪子角度时启用 */
+      if ((GC_PREALIGN_ENABLE != 0) && (s_pre_on == 0u) &&
+          (s_pt == (uint8_t)(cnt - 1)))
+      {
+        float ang;
+
+        if (gc_claw_angle(PathPlan_GetStepAction(s_step), &ang) != 0u)
+        {
+          float dth = fabsf(gc_wrap180(ang - s_dir));
+
+          if (dth >= GC_PREALIGN_MIN_DEG)
+          {
+            float px, py, pth, rem, trig;
+
+            chassis_get_pose(&px, &py, &pth);
+            rem  = sqrtf((x1 - px) * (x1 - px) + (y1 - py) * (y1 - py));
+            trig = (dth <= 90.0f) ? (float)GC_PREALIGN_DEG90_MM
+                                  : (float)GC_PREALIGN_DEG180_MM;
+
+            if (rem <= trig)
+            {
+              s_pre_on  = 1u;
+              s_pre_ang = ang;
+            }
+          }
+        }
+      }
+
+      if (s_pre_on != 0u) tgt_th = s_pre_ang;
+
+      /* 平移 + 同时把车头转到目标航向(本段方向或进站动作角) */
+      arrived = chassis_move_to_heading((float)x1, (float)y1, tgt_th) ? 1u : 0u;
     }
     else
     {
