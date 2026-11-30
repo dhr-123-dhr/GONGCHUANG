@@ -30,7 +30,7 @@
             "editor.autoIndent": "advanced"
         },
         "python.analysis.extraPaths": [
-            "C:\\Users\\dhr\\.kendryte\\k230_canmv_stubs\\80daa49eb35079307b5c42122e6c4518662dea80"
+            "C:\\Users\\dhr\\.kendryte\\k230_canmv_stubs\\dad9f9fb40eae284221534affabb065ae24d2d62"
         ],
         "python.analysis.stubPath": "C:\\Users\\dhr\\.kendryte\\k230_canmv_pylance\\701b7a9dc2de4fe8\\typings"
     },
