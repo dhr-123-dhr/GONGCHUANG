@@ -6,11 +6,16 @@
  *   1) 读脉冲 -> 实测轮速(标定/调试)
  *   2) 航向支路: 陀螺实测角度闭环 + 梯形角速度规划 -> omega
  *   3) 平移支路: 位置闭环 + 梯形速度规划 -> vx,vy
- *   4) 世界系 -> 车体系 -> 麦轮逆解 -> 轮速 ->(饱和等比缩放)
- *   5) 里程计积分(用受限后的车体系速度)
+ *   4) 世界系 -> 车体系 -> 麦轮逆解 -> 轮速
+ *      (先满足平移, 剩余轮速预算再给转向)
+ *   5) 里程计用本拍已发脉冲, 不用指令速度
  */
 #include "chassis.h"
 #include "stepper.h"
+#include "path_plan.h"
+#include "hwt101.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include <math.h>
 #include <string.h>
 
@@ -30,8 +35,10 @@ static struct {
     bool  arrived;
     bool  ready;
     bool  gyro_ok;
+    bool  yaw_pinned;               /* 1 = theta 跟随陀螺+偏置; 掉线后清, 直到再次钉航向 */
+    bool  nose_rev;                 /* 1 = 后轮当车头: 车体系 vx/vy 取反, 航向仍是场地系 */
     uint8_t heading_act;            /* 1 = 平移时带目标航向(边走边转) */
-    volatile float yaw_rate;        /* 陀螺角速度 deg/s(gyroTask 写) */
+    volatile float yaw_rate;        /* 陀螺角速度 deg/s(gyroTask 写, theta 只在任务里写) */
     uint32_t hold_ms;               /* 到位计时(拍) */
     int32_t steps_prev[MECANUM_NUM];
     float w_meas[MECANUM_NUM];
@@ -132,17 +139,18 @@ void chassis_init(void)
 /* ================= 位姿 / 陀螺仪 ================= */
 void chassis_set_pose(float x_mm, float y_mm, float theta_deg)
 {
+    float raw = HWT101_GetYaw();
+
+    taskENTER_CRITICAL();
     s_ch.x = x_mm;
     s_ch.y = y_mm;
 
-    /* ★ 关键: 陀螺读数在上电时刻是 0(相对量), 而这里的 theta_deg 是
-     *   "场地坐标系里的绝对航向"。记下两者之差作为偏置, 之后 chassis_feed_yaw()
-     *   会把它加回去, 于是 s_ch.theta 始终是场地系航向 ——
-     *   路网坐标就可以原样喂给 chassis_move_to(), 不需要任何坐标变换。 */
-    /* 注意: s_ch.theta 本身就是 "陀螺 + 旧偏置", 必须先还原出陀螺原始读数,
-     *       否则第二次调用会把旧偏置减两次 -> theta 跳变 -> 航向环跑飞 */
-    s_ch.yaw_off = ch_norm(theta_deg - (s_ch.theta - s_ch.yaw_off));
+    /* 用当前陀螺读数钉偏置, 不用冻住的 theta 反推(掉线期间 theta 不更新). */
+    if (!s_ch.gyro_ok) raw = s_ch.theta - s_ch.yaw_off;
+    s_ch.yaw_off = ch_norm(theta_deg - raw);
     s_ch.theta   = ch_norm(theta_deg);
+    s_ch.yaw_pinned = true;
+    if (s_ch.gyro_ok) s_ch.ready = true;
 
     s_ch.tx = x_mm;
     s_ch.ty = y_mm;
@@ -155,41 +163,109 @@ void chassis_set_pose(float x_mm, float y_mm, float theta_deg)
     s_ch.heading_act = 0u;
 
     dbg_sync();
+    taskEXIT_CRITICAL();
+}
+
+void chassis_set_nose_reverse(bool on)
+{
+    taskENTER_CRITICAL();
+    s_ch.nose_rev = on;
+    taskEXIT_CRITICAL();
+}
+
+bool chassis_nose_reversed(void)
+{
+    bool on;
+
+    taskENTER_CRITICAL();
+    on = s_ch.nose_rev;
+    taskEXIT_CRITICAL();
+    return on;
+}
+
+void chassis_pin_heading(float theta_deg)
+{
+    float raw = HWT101_GetYaw();
+
+    taskENTER_CRITICAL();
+    if (!s_ch.gyro_ok) raw = s_ch.theta - s_ch.yaw_off;
+    s_ch.yaw_off = ch_norm(theta_deg - raw);
+    s_ch.theta   = ch_norm(theta_deg);
+    s_ch.yaw_pinned = true;
+    /* ready 不在这里放开: 掉线后必须再 chassis_set_pose 一次 */
+    dbg_sync();
+    taskEXIT_CRITICAL();
 }
 
 void chassis_feed_yaw(float yaw_deg)
 {
-    if (s_ch.gyro_ok) {
+    taskENTER_CRITICAL();
+    if (s_ch.gyro_ok && s_ch.yaw_pinned) {
         /* + yaw_off: 把"上电为 0 的陀螺读数"换算成"场地系绝对航向" */
         s_ch.theta = ch_norm(yaw_deg + s_ch.yaw_off);
     }
+    taskEXIT_CRITICAL();
 }
 
 void chassis_feed_yaw_rate(float yaw_rate_dps)
 {
+    taskENTER_CRITICAL();
     s_ch.yaw_rate = yaw_rate_dps;
+    taskEXIT_CRITICAL();
 }
 
 /**
- * @brief 陀螺仪就绪状态
- * @param ok true = 校准完成可用; false = 芯片不可用(退化用 omega 积分航向)
- * @note  两种情况都会放开 ready, 否则整车永远不动。
+ * @brief 陀螺仪在线状态
+ * @param ok true = 有航向帧; false = 掉线
+ * @note  掉线: 停车、清 ready、不再用旧偏置跟 theta.
+ *        重新在线也不放开 ready, 要等 chassis_set_pose 再钉一次.
  */
 void chassis_set_gyro_status(bool ok)
 {
-    s_ch.gyro_ok = ok;
-    s_ch.ready   = true;
+    uint8_t drop = 0u;
+
+    taskENTER_CRITICAL();
+    if (!ok) {
+        if (s_ch.gyro_ok) drop = 1u;
+        s_ch.gyro_ok = false;
+        s_ch.ready = false;
+        s_ch.yaw_pinned = false;
+    } else {
+        s_ch.gyro_ok = true;
+    }
+    taskEXIT_CRITICAL();
+
+    if (drop) {
+        chassis_stop();
+        PathPlan_SendEvent("ERR GYRO");
+    }
 }
 
 bool chassis_ready(void)
 {
-    return s_ch.ready;
+    bool r;
+    taskENTER_CRITICAL();
+    r = s_ch.ready;
+    taskEXIT_CRITICAL();
+    return r;
+}
+
+bool chassis_gyro_ok(void)
+{
+    bool r;
+    taskENTER_CRITICAL();
+    r = s_ch.gyro_ok;
+    taskEXIT_CRITICAL();
+    return r;
 }
 
 /* ================= 指令 ================= */
 bool chassis_move_to(float x_mm, float y_mm)
 {
-    if (!s_ch.ready) return false;
+    bool arrived;
+
+    taskENTER_CRITICAL();
+    if (!s_ch.ready) { taskEXIT_CRITICAL(); return false; }
 
     /* 目标变了(或从其它模式切过来) -> 重新起一段 */
     if ((s_ch.state != CHASSIS_MOVING) ||
@@ -210,7 +286,9 @@ bool chassis_move_to(float x_mm, float y_mm)
          * 否则中途换航点会变成硬急停(步进丢步); 反向由 ch_trap 先过零保证。 */
     }
 
-    return s_ch.arrived;
+    arrived = s_ch.arrived;
+    taskEXIT_CRITICAL();
+    return arrived;
 }
 
 /**
@@ -222,8 +300,10 @@ bool chassis_move_to(float x_mm, float y_mm)
 bool chassis_move_to_heading(float x_mm, float y_mm, float theta_deg)
 {
     float th;
+    bool arrived;
 
-    if (!s_ch.ready) return false;
+    taskENTER_CRITICAL();
+    if (!s_ch.ready) { taskEXIT_CRITICAL(); return false; }
 
     th = ch_norm(theta_deg);
 
@@ -245,12 +325,17 @@ bool chassis_move_to_heading(float x_mm, float y_mm, float theta_deg)
         /* 与 chassis_move_to 一样, 不清零 vx/vy, 让速度平滑过渡 */
     }
 
-    return s_ch.arrived;
+    arrived = s_ch.arrived;
+    taskEXIT_CRITICAL();
+    return arrived;
 }
 
 bool chassis_headturn(float theta_deg)
 {
-    if (!s_ch.ready) return false;
+    bool arrived;
+
+    taskENTER_CRITICAL();
+    if (!s_ch.ready) { taskEXIT_CRITICAL(); return false; }
 
     if ((s_ch.state != CHASSIS_TURNING) ||
         (ch_fabs(ch_norm(theta_deg - s_ch.theta_t)) > 0.1f))
@@ -265,22 +350,28 @@ bool chassis_headturn(float theta_deg)
         /* 线速度由 chassis_tick 的 TURNING 分支用 ch_ramp0 平滑卸到 0 */
     }
 
-    return s_ch.arrived;
+    arrived = s_ch.arrived;
+    taskEXIT_CRITICAL();
+    return arrived;
 }
 
 void chassis_stop(void)
 {
+    taskENTER_CRITICAL();
     s_ch.state = CHASSIS_IDLE;
     s_ch.arrived = false;
     s_ch.hold_ms = 0;
     s_ch.heading_act = 0u;
 
-    /* 急停: 速度直接清零(步进层的 STEPPER_MAX_DELTA_STEP_S 会兜住, 最多多走几 mm) */
+    /* 急停: 指令速度清零. 脉冲由 Stepper_StopAll 软停(当前脉冲走完) */
     s_ch.vx = s_ch.vy = 0.0f;
     s_ch.omega = s_ch.omega_dps = 0.0f;
 
     memset(s_ch.wheel, 0, sizeof(s_ch.wheel));
     dbg_sync();
+    taskEXIT_CRITICAL();
+
+    Stepper_StopAll();
 }
 
 /* ================= 查询 ================= */
@@ -288,19 +379,27 @@ void chassis_get_wheel_speed(float w[MECANUM_NUM])
 {
     uint8_t i;
     if (w == 0) return;
+    taskENTER_CRITICAL();
     for (i = 0; i < MECANUM_NUM; ++i) w[i] = s_ch.wheel[i];
+    taskEXIT_CRITICAL();
 }
 
 void chassis_get_pose(float *x_mm, float *y_mm, float *theta_deg)
 {
+    taskENTER_CRITICAL();
     if (x_mm)      *x_mm = s_ch.x;
     if (y_mm)      *y_mm = s_ch.y;
     if (theta_deg) *theta_deg = s_ch.theta;
+    taskEXIT_CRITICAL();
 }
 
 uint8_t chassis_get_state(void)
 {
-    return (uint8_t)s_ch.state;
+    uint8_t st;
+    taskENTER_CRITICAL();
+    st = (uint8_t)s_ch.state;
+    taskEXIT_CRITICAL();
+    return st;
 }
 
 /* ================= 1ms 控制环 ================= */
@@ -311,32 +410,82 @@ void chassis_tick(void)
     float ex = 0.0f, ey = 0.0f, edist = 0.0f;
     float e_th = 0.0f, omega_dps = 0.0f, omega = 0.0f;
     float vx = 0.0f, vy = 0.0f;
-    float vx_b, vy_b, cs, sn, wmax, k, vx_w, vy_w;
+    float vx_b, vy_b, cs, sn, k;
     float theta;                        /* 本拍快照(gyroTask 会改 s_ch.theta) */
+    float yaw_rate, x, y, tx, ty, theta_t;
     float w[MECANUM_NUM];
+    float w_mm[MECANUM_NUM];
     uint8_t i;
     uint8_t heading_ok;
+    uint8_t ready;
+    uint8_t nose_rev;
+    uint8_t heading_act;
+    Chassis_State state;
+    uint32_t hold_ms;
+    bool arrived;
+    uint8_t any_pulse = 0u;
 
     s_ch.ticks++;
 
-    /* ---- 0) 脉冲 -> 实测轮速(标定/调试用) ---- */
+    /* ---- 0) 本拍已发脉冲. 位移给里程计, 速度只留给调试 ---- */
     for (i = 0; i < MECANUM_NUM; ++i) {
         int32_t st = Stepper_GetSteps(i);
         int32_t d  = st - s_ch.steps_prev[i];
         s_ch.steps_prev[i] = st;
         s_ch.w_meas[i] = ((float)d / MECANUM_STEPS_PER_MM) / dt;
+        w_mm[i] = (float)d / MECANUM_STEPS_PER_MM;
+        if (d != 0) any_pulse = 1u;
     }
 
-    if (!s_ch.ready || (s_ch.state == CHASSIS_IDLE)) {
-        s_ch.vx = s_ch.vy = 0.0f;
-        s_ch.omega = s_ch.omega_dps = 0.0f;
-        memset(s_ch.wheel, 0, sizeof(s_ch.wheel));
+    taskENTER_CRITICAL();
+    theta = s_ch.theta;
+    yaw_rate = s_ch.yaw_rate;
+    x = s_ch.x;
+    y = s_ch.y;
+    tx = s_ch.tx;
+    ty = s_ch.ty;
+    theta_t = s_ch.theta_t;
+    vx = s_ch.vx;
+    vy = s_ch.vy;
+    omega_dps = s_ch.omega_dps;
+    state = s_ch.state;
+    heading_act = s_ch.heading_act;
+    nose_rev = s_ch.nose_rev ? 1u : 0u;
+    ready = s_ch.ready ? 1u : 0u;
+    hold_ms = s_ch.hold_ms;
+    arrived = s_ch.arrived;
+    taskEXIT_CRITICAL();
+
+    /* 已发脉冲 -> 轮上位移 -> 车体系 -> 场地系. 急停后的收尾脉冲也记进来.
+     * 不用这个差去报打滑, 也不用它改 theta. */
+    if (any_pulse) {
+        float bx, by, bo, wx, wy;
+        cs = cosf(theta * CH_DEG2RAD);
+        sn = sinf(theta * CH_DEG2RAD);
+        Mecanum_Forward(w_mm, &bx, &by, &bo);
+        /* 后轮当车头: 轮系仍是原来的左前/右前, 车体系速度转 180°. */
+        if (nose_rev != 0u) { bx = -bx; by = -by; }
+        wx = bx * cs - by * sn;
+        wy = bx * sn + by * cs;
+        x += wx;
+        y += wy;
+        (void)bo;
+    }
+
+    if ((!ready) || (state == CHASSIS_IDLE)) {
+        taskENTER_CRITICAL();
+        s_ch.x = x;
+        s_ch.y = y;
+        /* 急停若刚把状态改掉, 不要把本拍算出来的速度写回去 */
+        if ((s_ch.state == state) && ((s_ch.ready ? 1u : 0u) == ready)) {
+            s_ch.vx = s_ch.vy = 0.0f;
+            s_ch.omega = s_ch.omega_dps = 0.0f;
+            memset(s_ch.wheel, 0, sizeof(s_ch.wheel));
+        }
         dbg_sync();
+        taskEXIT_CRITICAL();
         return;
     }
-
-    /* 快照: gyroTask 优先级更高, 随时可能改 theta/yaw_rate */
-    theta = s_ch.theta;
 
     /* ---- 1) 航向支路 ----
      * e_th 用的是陀螺实测的绝对航向, 本质是位置闭环。
@@ -345,36 +494,36 @@ void chassis_tick(void)
      *   其它(平移锁车头/静止): 抗扰动   -> 用线性比例, 立即响应
      *     注意: ch_trap 每拍只允许变 A*dt=0.09deg/s, 抗扰时会有 ~100ms 滞后,
      *           实测表现就是"锁不住车头"(旧版 pid_update 的 P 项就是线性比例)。 */
-    e_th = ch_norm(s_ch.theta_t - theta);
+    e_th = ch_norm(theta_t - theta);
 
-    if (s_ch.state == CHASSIS_TURNING)
+    if (state == CHASSIS_TURNING)
     {
-        omega_dps = ch_trap(s_ch.omega_dps, e_th, CH_TOL_DEG,
+        omega_dps = ch_trap(omega_dps, e_th, CH_TOL_DEG,
                             CH_W_MAX_DPS, CH_A_ROT_DPS2, CH_W_MIN_DPS, dt);
     }
-    else if ((s_ch.state == CHASSIS_MOVING) && (s_ch.heading_act != 0u) &&
+    else if ((state == CHASSIS_MOVING) && (heading_act != 0u) &&
              (ch_fabs(e_th) > CH_MOVEH_TOL_DEG))
     {
         /* 边走边转: 航向误差大时用梯形把车头转过去, 与平移并行.
          * 角速度上限用 CH_MOVEH_W_MAX_DPS(低于原地转向), 避免把轮速预算吃光 */
-        omega_dps = ch_trap(s_ch.omega_dps, e_th, CH_MOVEH_TOL_DEG,
+        omega_dps = ch_trap(omega_dps, e_th, CH_MOVEH_TOL_DEG,
                             CH_MOVEH_W_MAX_DPS, CH_A_ROT_DPS2, CH_W_MIN_DPS, dt);
     }
     else
     {
-        float t = CH_HOLD_KP * e_th;
+        /* 锁航向: 比例减一点角速度阻尼, 再限幅. 原地转和边走边转仍走上面的梯形 */
+        float t = CH_HOLD_KP * e_th - CH_HOLD_KD * yaw_rate;
 
         if (t >  CH_W_HOLD_DPS) t =  CH_W_HOLD_DPS;
         if (t < -CH_W_HOLD_DPS) t = -CH_W_HOLD_DPS;
         omega_dps = t;
     }
-    s_ch.omega_dps = omega_dps;
-    omega = omega_dps * CH_DEG2RAD;     /* rad/s: 逆解与里程计都用它 */
+    omega = omega_dps * CH_DEG2RAD;     /* rad/s: 逆解用. 不拿它积分 theta */
 
-    if (s_ch.state == CHASSIS_MOVING)
+    if (state == CHASSIS_MOVING)
     {
-        ex = s_ch.tx - s_ch.x;
-        ey = s_ch.ty - s_ch.y;
+        ex = tx - x;
+        ey = ty - y;
         edist = sqrtf(ex * ex + ey * ey);
 
         if (edist > 1e-3f) {
@@ -383,73 +532,66 @@ void chassis_tick(void)
             /* 用当前"速度大小"作为梯形规划的起点, 而不是它在新方向上的投影。
              * 投影在过弯时会近似为 0, 会把速度直接归零; 用速度大小则能带着
              * 速度进入下一段, 方向由下面的矢量限幅平滑旋转过去。 */
-            float v_now = sqrtf(s_ch.vx * s_ch.vx + s_ch.vy * s_ch.vy);
+            float v_now = sqrtf(vx * vx + vy * vy);
             float v_new = ch_trap(v_now, edist, CH_TOL_MM,
                                   CH_V_MAX_MM, CH_A_MAX_MM, CH_V_MIN_MM, dt);
-            float dvx = v_new * dirx - s_ch.vx;
-            float dvy = v_new * diry - s_ch.vy;
+            float dvx = v_new * dirx - vx;
+            float dvy = v_new * diry - vy;
             float dv  = sqrtf(dvx * dvx + dvy * dvy);
             float dv_lim = CH_A_VEC_MM * dt;
 
             /* 速度矢量限幅: 目标方向突变时让速度方向连续旋转(过弯不停车) */
             if (dv > dv_lim) {
-                float k = dv_lim / dv;
-                dvx *= k;
-                dvy *= k;
+                float sc = dv_lim / dv;
+                dvx *= sc;
+                dvy *= sc;
             }
-            s_ch.vx += dvx;
-            s_ch.vy += dvy;
+            vx += dvx;
+            vy += dvy;
         } else {
-            s_ch.vx = s_ch.vy = 0.0f;
+            vx = vy = 0.0f;
         }
-        vx = s_ch.vx;
-        vy = s_ch.vy;
 
         /* 航向是否也算到位: 普通平移不看航向; 边走边转要求进 CH_MOVEH_TOL_DEG */
-        heading_ok = (uint8_t)(((s_ch.heading_act == 0u) ||
+        heading_ok = (uint8_t)(((heading_act == 0u) ||
                                 (ch_fabs(e_th) <= CH_MOVEH_TOL_DEG)) ? 1u : 0u);
 
         /* 到位: 位置进容差 + 速度收到 1mm/s 以下 + (边走边转时)航向进容差 */
         if ((edist < CH_TOL_MM) && ((ch_fabs(vx) + ch_fabs(vy)) < 1.0f) &&
             (heading_ok != 0u)) {
-            if (s_ch.hold_ms < 0xFFFFFFFFu) s_ch.hold_ms++;
-            if (s_ch.hold_ms >= CH_ARRIVE_MS) {
-                s_ch.arrived = true;
+            if (hold_ms < 0xFFFFFFFFu) hold_ms++;
+            if (hold_ms >= CH_ARRIVE_MS) {
+                arrived = true;
                 vx = vy = 0.0f;
-                s_ch.vx = s_ch.vy = 0.0f;
             }
         } else {
-            s_ch.hold_ms = 0;
+            hold_ms = 0;
 
             /* 位置已到、速度已小, 但航向还没转到位: 停止平移, 原地补转 */
             if ((edist < CH_TOL_MM) && ((ch_fabs(vx) + ch_fabs(vy)) < 1.0f) &&
                 (heading_ok == 0u)) {
                 vx = vy = 0.0f;
-                s_ch.vx = s_ch.vy = 0.0f;
             }
         }
     }
-    else /* CHASSIS_TURNING: 原地转, 先把线速度平滑卸到 0 */
+    else /* CHASSIS_TURNING: 原地转, 先把线速度平滑卸到 0. 不套起步速度 */
     {
-        float vm = sqrtf(s_ch.vx * s_ch.vx + s_ch.vy * s_ch.vy);
+        float vm = sqrtf(vx * vx + vy * vy);
         if (vm > 0.0f) {
             k = ch_ramp0(vm, CH_A_MAX_MM, dt) / vm;
-            s_ch.vx *= k;
-            s_ch.vy *= k;
+            vx *= k;
+            vy *= k;
         }
-        vx = s_ch.vx;
-        vy = s_ch.vy;
 
         if ((ch_fabs(e_th) < CH_TOL_DEG) && (ch_fabs(omega_dps) < 1.0f)) {
-            if (s_ch.hold_ms < 0xFFFFFFFFu) s_ch.hold_ms++;
-            if (s_ch.hold_ms >= CH_ARRIVE_MS) {
-                s_ch.arrived = true;
+            if (hold_ms < 0xFFFFFFFFu) hold_ms++;
+            if (hold_ms >= CH_ARRIVE_MS) {
+                arrived = true;
                 omega_dps = 0.0f;
-                s_ch.omega_dps = 0.0f;
                 omega = 0.0f;
             }
         } else {
-            s_ch.hold_ms = 0;
+            hold_ms = 0;
         }
     }
 
@@ -458,39 +600,46 @@ void chassis_tick(void)
     sn = sinf(theta * CH_DEG2RAD);
     vx_b =  vx * cs + vy * sn;
     vy_b = -vx * sn + vy * cs;
+    if (nose_rev != 0u) { vx_b = -vx_b; vy_b = -vy_b; }
 
-    /* ---- 3) 逆解 + 饱和等比缩放(不逐轮截断, 保住轨迹形状) ---- */
+    /* ---- 3) 逆解 + 饱和等比缩放. 平移和转向用同一个系数,
+     * 直道边走边转时车头还能跟上, 不会把角速度挤掉后停在 45°. ---- */
     Mecanum_Inverse(vx_b, vy_b, omega, w);
 
-    wmax = 0.0f;
-    for (i = 0; i < MECANUM_NUM; ++i) {
-        float a = ch_fabs(w[i]);
-        if (a > wmax) wmax = a;
-    }
-    if (wmax > MECANUM_WHEEL_MAX_MM_S) {
-        k = MECANUM_WHEEL_MAX_MM_S / wmax;
-        vx *= k; vy *= k; omega *= k;
-        vx_b *= k; vy_b *= k;
-        Mecanum_Inverse(vx_b, vy_b, omega, w);
-    }
+    {
+        float wmax = 0.0f;
 
-    /* ---- 4) 里程计: 用受限后的车体系速度积分 ---- */
-    vx_w = vx_b * cs - vy_b * sn;
-    vy_w = vx_b * sn + vy_b * cs;
-    s_ch.x += vx_w * dt;
-    s_ch.y += vy_w * dt;
-
-    if (!s_ch.gyro_ok) {           /* 无陀螺: 用指令角速度(rad/s)积分航向 */
-        s_ch.theta = ch_norm(theta + omega * CH_RAD2DEG * dt);
+        for (i = 0; i < MECANUM_NUM; ++i) {
+            float a = ch_fabs(w[i]);
+            if (a > wmax) wmax = a;
+        }
+        if (wmax > MECANUM_WHEEL_MAX_MM_S) {
+            k = MECANUM_WHEEL_MAX_MM_S / wmax;
+            vx *= k;
+            vy *= k;
+            omega *= k;
+            vx_b *= k;
+            vy_b *= k;
+            Mecanum_Inverse(vx_b, vy_b, omega, w);
+        }
     }
 
-    /* ---- 5) 状态更新 ---- */
-    s_ch.vx = vx;
-    s_ch.vy = vy;
-    s_ch.omega = omega;
-    for (i = 0; i < MECANUM_NUM; ++i) s_ch.wheel[i] = w[i];
+    /* 无陀螺时不拿指令 omega 去积分 theta. 位姿 x/y 已在本拍开头用脉冲记过. */
 
+    taskENTER_CRITICAL();
+    s_ch.x = x;
+    s_ch.y = y;
+    if ((s_ch.state == state) && ((s_ch.ready ? 1u : 0u) == ready)) {
+        s_ch.vx = vx;
+        s_ch.vy = vy;
+        s_ch.omega = omega;
+        s_ch.omega_dps = omega_dps;
+        s_ch.hold_ms = hold_ms;
+        s_ch.arrived = arrived;
+        for (i = 0; i < MECANUM_NUM; ++i) s_ch.wheel[i] = w[i];
+    }
     dbg_sync();
+    taskEXIT_CRITICAL();
 }
 
 /* ================= 调试快照 ================= */

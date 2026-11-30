@@ -39,4 +39,13 @@ gongchuang\path_plan.o: ../Core/Inc/hwt101.h
 gongchuang\path_plan.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdbool.h
 gongchuang\path_plan.o: ../Core/Inc/uart_tx.h
 gongchuang\path_plan.o: ../Core/Inc/gc_config.h
+gongchuang\path_plan.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/FreeRTOS.h
+gongchuang\path_plan.o: ../Core/Inc/FreeRTOSConfig.h
+gongchuang\path_plan.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/projdefs.h
+gongchuang\path_plan.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/portable.h
+gongchuang\path_plan.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/deprecated_definitions.h
+gongchuang\path_plan.o: ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F/portmacro.h
+gongchuang\path_plan.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/mpu_wrappers.h
+gongchuang\path_plan.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/task.h
+gongchuang\path_plan.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/list.h
 gongchuang\path_plan.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\string.h

@@ -38,5 +38,16 @@ gongchuang\chassis.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_pwr_ex.h
 gongchuang\chassis.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_tim.h
 gongchuang\chassis.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_tim_ex.h
 gongchuang\chassis.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_uart.h
+gongchuang\chassis.o: ../Core/Inc/path_plan.h
+gongchuang\chassis.o: ../Core/Inc/hwt101.h
+gongchuang\chassis.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/FreeRTOS.h
+gongchuang\chassis.o: ../Core/Inc/FreeRTOSConfig.h
+gongchuang\chassis.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/projdefs.h
+gongchuang\chassis.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/portable.h
+gongchuang\chassis.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/deprecated_definitions.h
+gongchuang\chassis.o: ../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F/portmacro.h
+gongchuang\chassis.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/mpu_wrappers.h
+gongchuang\chassis.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/task.h
+gongchuang\chassis.o: ../Middlewares/Third_Party/FreeRTOS/Source/include/list.h
 gongchuang\chassis.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\math.h
 gongchuang\chassis.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\string.h

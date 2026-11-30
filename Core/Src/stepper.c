@@ -190,7 +190,9 @@ void Stepper_Init(void)
                           s_bind[i].dir_inv ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
         s_steps[i]       = 0;
-        s_dir[i]         = (int8_t)(s_bind[i].dir_inv ? -1 : 1);
+        /* 计数沿用运动学正方向. dir_inv 只翻 DIR 引脚, 不翻脉冲符号,
+         * 否则右前/右后两轮的步数和逆解反号, 正解会把直行积成斜向. */
+        s_dir[i]         = 1;
         s_active_ccr[i]  = 0u;
         s_running[i]     = 0u;
         s_last_step_s[i] = 0.0f;
@@ -226,17 +228,36 @@ void Stepper_Init(void)
 void Stepper_SetSpeed(uint8_t id, float step_s)
 {
     const Stepper_Bind *b;
-    float    last, delta, v;
+    float    last, delta, req, v;
     uint32_t arr, ccr;
+    uint8_t  hold_dir = 0u;
 
     if (id >= STEPPER_NUM) return;
     b = &s_bind[id];
 
     /* 步频变化率限幅(平滑 PWM 跳变, 抑制起步丢步) */
     last  = s_last_step_s[id];
+    req   = step_s;
     delta = step_s - last;
     if (delta >  STEPPER_MAX_DELTA_STEP_S) step_s = last + STEPPER_MAX_DELTA_STEP_S;
     if (delta < -STEPPER_MAX_DELTA_STEP_S) step_s = last - STEPPER_MAX_DELTA_STEP_S;
+
+    /* 目标与当前异号, 且当前步频仍会出脉冲: 本拍只往 0 收, 不写新 DIR.
+     * 速度过零(下一拍 |s_last| 已低于出脉冲门槛)才允许换向. */
+    if (((req * last) < 0.0f) && (stepper_fabs(last) >= STEPPER_MIN_STEP_S))
+    {
+        hold_dir = 1u;
+        if (last > 0.0f)
+        {
+            step_s = last - STEPPER_MAX_DELTA_STEP_S;
+            if (step_s < 0.0f) step_s = 0.0f;
+        }
+        else
+        {
+            step_s = last + STEPPER_MAX_DELTA_STEP_S;
+            if (step_s > 0.0f) step_s = 0.0f;
+        }
+    }
 
     v = stepper_fabs(step_s);
     if (v > STEPPER_MAX_STEP_S) v = STEPPER_MAX_STEP_S;
@@ -252,7 +273,8 @@ void Stepper_SetSpeed(uint8_t id, float step_s)
         return;
     }
 
-    /* 方向 */
+    /* 方向(过零前的那几拍不写, 避免脉冲还在走就翻 DIR) */
+    if (hold_dir == 0u)
     {
         GPIO_PinState lvl = (step_s >= 0.0f) ? GPIO_PIN_RESET : GPIO_PIN_SET;
 
@@ -262,7 +284,7 @@ void Stepper_SetSpeed(uint8_t id, float step_s)
         }
         HAL_GPIO_WritePin(b->dir_port, b->dir_pin, lvl);
 
-        s_dir[id] = (int8_t)(((step_s >= 0.0f) ? 1 : -1) * (b->dir_inv ? -1 : 1));
+        s_dir[id] = (int8_t)((step_s >= 0.0f) ? 1 : -1);
     }
 
     /* 频率: ARR = 1MHz / 步频 - 1, 占空比 50%(用四舍五入避免系统性偏快) */

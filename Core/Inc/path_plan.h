@@ -52,6 +52,10 @@
                                      (放宽到 500ms, 是为了容忍屏把长串分片发送) */
 #define OBS_MAX         12       /* 一包内最多缓存几条 OBS_ADD(屏上障碍按钮数量上限) */
 #define OBS_TOL_MM      250      /* 黑柱"命中某条边"的容差 mm(点的是圆柱实体位置) */
+/* 吸附上限 mm. 按代码坐标: 二维码 x=2400 到右列节点 x=2100 相差 300,
+ * 节点坐标差与 EDGE_LEN 里最短的边都是 900. 上限取两者之间的 400.
+ * 最近的仍连通节点远于这个距离就吸附失败, 不加工位直线. */
+#define SNAP_MAX_MM     400
 
 /* 未摆放的柱: 屏可以直接【不发那行 OBS_ADD】;
    发 "OBS_ADD:0,0" 也同样合法(不封锁任何边) */
@@ -89,7 +93,9 @@ uint8_t PathPlan_RunTask(void);                         /* 生成整任务, 并�
 uint8_t PathPlan_RunOneLeg(void);                       /* 手动测试: 起点->终点 单段 A* */
 
 int16_t PathPlan_GetStepCount(void);
-uint16_t PathPlan_GetPlanSeq(void);                     /* 新计划序号(每次成功生成路径 +1) */
+uint16_t PathPlan_GetPlanSeq(void);                     /* 已发布折线的序号(空闲交换时 +1) */
+uint8_t PathPlan_HasPending(void);                      /* 1 = 备用折线已算好, 还没交给执行器 */
+uint8_t PathPlan_PublishPending(void);                  /* 仅 EX_IDLE 调用: 备用折线换上, plan_seq+1 */
 uint8_t PathPlan_GetStepAction(int16_t i);
 uint8_t PathPlan_GetStepStopNode(int16_t i);            /* 返回数组下标 0~8(显示时 +1) */
 int16_t PathPlan_GetStepPointCount(int16_t i);
@@ -99,6 +105,7 @@ const char* PathPlan_GetStepFrame(int16_t i);           /* $STEP,动作码,点�
 const char* PathPlan_GetStopText(void);                 /* 屏 t1 内容: 全路径节点号(1~9,"-"连接) + 总长 */
 
 void    PathPlan_SendText(const char *txt);             /* 向串口屏发一条 t1.txt="..." */
+void    PathPlan_SendEvent(const char *txt);            /* 事件文本(路径/ERR), 会挡住随后的角度刷新 */
 
 /* 航向显示(与路径共用 t1): deg10 = 角度 x10, valid=0 时显示 "---" */
 void    PathPlan_SendTheta(int32_t deg10, uint8_t valid);

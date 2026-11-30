@@ -99,10 +99,6 @@ static uint16_t   s_step;         /* 当前步下标 */
 static uint8_t    s_pt;           /* 当前子段的目标点下标(>=1) */
 static TickType_t s_t_wait;       /* 延时到期时刻 */
 static float      s_dir;          /* 当前子段方向(度, 场地系) */
-static uint16_t   s_t_step;       /* 转向拆步: 本小步属于哪个子段 */
-static uint8_t    s_t_pt;
-static uint8_t    s_t_cnt;        /* 本子段已转了几个小步(防死循环) */
-static float      s_t_tgt;        /* 本小步的绝对目标角(锁存保幂等) */
 #endif
 /* USER CODE END Variables */
 /* Definitions for defaultTask */
@@ -233,6 +229,12 @@ static uint16_t   s_wd_step;      /* 看门狗记录的 (step, pt) */
 static uint8_t    s_wd_pt;
 static uint8_t    s_pre_on;       /* 1 = 本子段已进入进站预转 */
 static float      s_pre_ang;      /* 预转目标航向(爪子动作角) */
+static float      s_field_hdg;    /* 本趟钉住的场地航向, 零偏结束后再钉一次 */
+static uint8_t    s_strafe_fix;   /* 1 = 横移到位后补一次航向 */
+static float      s_hdg_lock;     /* 横移开始时的航向 */
+static uint16_t   s_lock_step;
+static uint8_t    s_lock_pt;
+static uint8_t    s_lock_valid;
 
 static int16_t gc_iabs(int16_t v) { return (v < 0) ? (int16_t)(-v) : v; }
 
@@ -262,7 +264,10 @@ static uint8_t gc_claw_angle(uint8_t act, float *ang)
   case ACT_RAW:   *ang = GC_ANGLE_RAW;   return 1u;
   case ACT_ROUGH: *ang = GC_ANGLE_ROUGH; return 1u;
   case ACT_TMP:   *ang = GC_ANGLE_TMP;   return 1u;
-  case ACT_QR:    *ang = GC_ANGLE_QR;    return 1u;
+  case ACT_QR:
+    /* 普通车头: 90, 右侧朝东. 启停区1掉过头: 进站航向 270, 扫码器仍朝东. */
+    *ang = chassis_nose_reversed() ? GC_STOP1_TH : GC_ANGLE_QR;
+    return 1u;
   default:                               return 0u;
   }
 }
@@ -287,7 +292,7 @@ static float gc_head_now(void)
 /**
  * @brief 路径执行器: 每 1ms 推一拍(非阻塞)
  * @note  IDLE -> DELAY -> (TURN -> MOVE)*n -> CLAW -> 下一步
- *        · 路网段: 先转向到段方向, 再前进(零平移)
+ *        · 路网段: 先原地转到本段方向, 差进 1° 同一拍直接平移, 不边走边转
  *        · 接入段/驶出段: 由 GC_ACCESS_STRAFE 决定是否直接横挪
  *        · 停靠后按动作码把爪子转到指定角度
  */
@@ -297,23 +302,35 @@ static void gc_run_step(TickType_t now)
   uint8_t is_acc, is_ext, strafe;
   float   ang;
 
-  /* ---------- 1) 有新计划? ---------- */
+  /* ---------- 1) 有新计划? 行驶中不换折线 ---------- */
   if (s_ex == EX_IDLE)
   {
-    uint16_t seq = PathPlan_GetPlanSeq();//串口屏发来的新计划序号, 每次成功生成路径 +1
-    if ((seq != s_seq_seen) && (PathPlan_GetStepCount() > 0) && chassis_ready())
+    uint16_t seq;
+
+    (void)PathPlan_PublishPending();          /* 只有空闲才把备用折线换上来 */
+    seq = PathPlan_GetPlanSeq();
+    if ((seq != s_seq_seen) && (PathPlan_GetStepCount() > 0))
     {
+      if (!chassis_gyro_ok())
+      {
+        return;                               /* 陀螺仍掉线: 不要开跑 */
+      }
       s_seq_seen = seq;
 
       /* 用屏发来的起点(第0步第0点)把车钉进场地坐标系, 含陀螺偏置 */
       x0 = PathPlan_GetStepPointX(0, 0);
       y0 = PathPlan_GetStepPointY(0, 0);
-      chassis_set_pose((float)x0, (float)y0, gc_boot_heading(x0, y0));
+      s_field_hdg = gc_boot_heading(x0, y0);
+      /* 启停区1朝下进扫码点. 把左后/右后当成前轮, 物理右侧仍朝东, 不用掉头. */
+      chassis_set_nose_reverse(s_field_hdg == GC_STOP1_TH);
+      chassis_set_pose((float)x0, (float)y0, s_field_hdg);
       chassis_stop();
       HWT101_BiasStart();   /* 车已停稳: 进入手动获取零偏(FF AA A6 01 00) */
 
       s_step   = 0;
       s_pt     = 1;
+      s_strafe_fix = 0u;
+      s_lock_valid = 0u;
       s_t_wait = now + pdMS_TO_TICKS(GC_RUN_DELAY_MS);
       s_ex     = EX_DELAY;
     }
@@ -325,7 +342,24 @@ static void gc_run_step(TickType_t now)
   {
     if ((int32_t)(now - s_t_wait) >= 0)
     {
+      float px, py, pth;
+
+      if (!chassis_gyro_ok())
+      {
+        return;                               /* 掉线期间不出 DELAY */
+      }
       HWT101_BiasEnd();   /* 要动电机了: 退出手动获取零偏(FF AA A6 04 00) */
+      /* 车还没动. 掉过线就用当前位置重钉(不把位置钉回别的点);
+       * 没掉线则只改偏置, 不清速度和目标. */
+      if (!chassis_ready())
+      {
+        chassis_get_pose(&px, &py, &pth);
+        chassis_set_pose(px, py, s_field_hdg);
+      }
+      else
+      {
+        chassis_pin_heading(s_field_hdg);
+      }
       s_ex = EX_TURN;
     }
     return;
@@ -347,8 +381,11 @@ static void gc_run_step(TickType_t now)
   }
   if ((TickType_t)(now - s_t_seg) > pdMS_TO_TICKS(GC_MOVE_TIMEOUT_MS))
   {
-    s_ex = EX_IDLE;       /* 卡住 -> 停车放弃, 等下一次新计划 */
-    chassis_stop();       /* 底盘也停: 否则会继续执行最后一条转向指令 -> 一直转圈 */
+    chassis_stop();
+    /* 本序号记成已消费, 回到 IDLE 不会因为 plan_seq 还更大就再钉一次起点开跑 */
+    s_seq_seen = PathPlan_GetPlanSeq();
+    s_ex = EX_IDLE;
+    PathPlan_SendEvent("ERR");
     return;
   }
 
@@ -366,46 +403,14 @@ static void gc_run_step(TickType_t now)
   {
     if (!strafe)
     {
-      float th, rem, step;
-
       s_dir = gc_seg_dir(x0, y0, x1, y1);              /* 场地系绝对方向 */
+      s_pre_on = 0u;                                   /* 新子段: 预转重新判断 */
 
-      if (GC_MOVE_TURN_ENABLE != 0)
+      /* 原地转到本段方向. 差到 1° 以内同一拍就进平移,
+       * 不等 headturn 到位(0.2° + 20ms), 转完不顿. */
+      if (fabsf(gc_wrap180(s_dir - gc_head_now())) > GC_TURN_SKIP_DEG)
       {
-        s_pre_on = 0u;                                 /* 新子段: 预转重新判断 */
-        s_ex = EX_MOVE;                                /* 边走边转: 方向已锁存, 直接进平移 */
-        return;
-      }
-
-      if ((s_t_step != s_step) || (s_t_pt != s_pt))    /* 本子段第一拍: 下发第 1 小步 */
-      {
-        th   = gc_head_now();
-        rem  = gc_wrap180(s_dir - th);
-        step = (rem >  90.0f) ?  90.0f : rem;
-        step = (step < -90.0f) ? -90.0f : step;
-
-        s_t_step = s_step;
-        s_t_pt   = s_pt;
-        s_t_cnt  = 1u;
-        s_t_tgt  = gc_wrap180(th + step);
-
-        (void)chassis_headturn(s_t_tgt);
-        return;
-      }
-
-      if (!chassis_headturn(s_t_tgt)) return;          /* 查询本小步(同一目标 -> 幂等) */
-
-      th  = gc_head_now();                             /* 本小步已到位 */
-      rem = gc_wrap180(s_dir - th);
-
-      if ((fabsf(rem) > 1.0f) && (s_t_cnt < 3u))       /* 还差得多 -> 再转一小步 */
-      {
-        step = (rem >  90.0f) ?  90.0f : rem;
-        step = (step < -90.0f) ? -90.0f : step;
-
-        s_t_cnt++;
-        s_t_tgt = gc_wrap180(th + step);
-        (void)chassis_headturn(s_t_tgt);
+        (void)chassis_headturn(s_dir);
         return;
       }
     }
@@ -416,63 +421,130 @@ static void gc_run_step(TickType_t now)
   if (s_ex == EX_MOVE)
   {
     uint8_t arrived;
-    float   tgt_th = s_dir;
 
-    if ((GC_MOVE_TURN_ENABLE != 0) && (strafe == 0u))
+    /* 出库接入段: 距第一个路网点小于提前量就切到下一步, 速度不归零, 也不进爪子步骤.
+     * 下一步方向已经对着就直接走; 不对则原地转, 不再边走边拧. */
+    if ((is_acc != 0u) && (strafe != 0u) && (s_step < (uint16_t)last))
     {
-      /* 路过中间节点不停车: 本步还有下一个点, 距当前点足够近就提前切目标 */
-      if ((GC_PASS_ENABLE != 0) && ((s_pt + 1u) < (uint8_t)cnt))
-      {
-        float px, py, pth, rem;
+      float px, py, pth, rem;
+      int16_t ncnt;
 
-        chassis_get_pose(&px, &py, &pth);
-        rem = sqrtf((x1 - px) * (x1 - px) + (y1 - py) * (y1 - py));
-        if (rem < (float)GC_PASS_LOOKAHEAD_MM)
+      chassis_get_pose(&px, &py, &pth);
+      rem = sqrtf(((float)x1 - px) * ((float)x1 - px) +
+                  ((float)y1 - py) * ((float)y1 - py));
+      ncnt = PathPlan_GetStepPointCount((int16_t)(s_step + 1u));
+      if ((rem < (float)GC_PASS_LOOKAHEAD_MM) && (ncnt >= 2))
+      {
+        s_step++;
+        s_pt = 1u;
+        s_strafe_fix = 0u;
+        s_lock_valid = 0u;
+        s_ex = EX_TURN;     /* 下一拍: 方向已对上就直接走, 不对就原地转 */
+        return;
+      }
+    }
+
+    /* 接入/驶出段横移: 记住起步航向, 到位后再决定要不要补转 */
+    if (strafe != 0u)
+    {
+      if ((s_lock_valid == 0u) || (s_lock_step != s_step) || (s_lock_pt != s_pt))
+      {
+        s_hdg_lock = gc_head_now();
+        s_lock_step = s_step;
+        s_lock_pt = s_pt;
+        s_lock_valid = 1u;
+        s_strafe_fix = 0u;
+      }
+      if (s_strafe_fix != 0u)
+      {
+        if (!chassis_headturn(s_hdg_lock)) return;
+        s_strafe_fix = 0u;
+        if ((s_pt + 1u) < (uint8_t)cnt)
         {
           s_pt++;
-          s_ex = EX_TURN;       /* 下一拍 EX_TURN 锁存新方向后立刻回 EX_MOVE, 不停车 */
+          s_ex = EX_TURN;
+        }
+        else
+        {
+          s_ex = EX_CLAW;
+        }
+        return;
+      }
+    }
+
+    /* 直路提前切到下一点, 速度不归零. 方向变了就不开这个, 开到节点再原地转. */
+    if ((strafe == 0u) && (GC_PASS_ENABLE != 0) && ((s_pt + 1u) < (uint8_t)cnt))
+    {
+      float px, py, pth, rem;
+
+      chassis_get_pose(&px, &py, &pth);
+      rem = sqrtf((x1 - px) * (x1 - px) + (y1 - py) * (y1 - py));
+      if (rem < (float)GC_PASS_LOOKAHEAD_MM)
+      {
+        int16_t x2 = PathPlan_GetStepPointX(s_step, (int16_t)(s_pt + 1u));
+        int16_t y2 = PathPlan_GetStepPointY(s_step, (int16_t)(s_pt + 1u));
+        float   next_dir = gc_seg_dir(x1, y1, x2, y2);
+
+        if (fabsf(gc_wrap180(next_dir - s_dir)) <= GC_TURN_SKIP_DEG)
+        {
+          s_pt++;
+          s_ex = EX_TURN;
           return;
         }
       }
+    }
 
-      /* 进站预转: 只在本步最后一段、且该动作有爪子角度时启用 */
-      if ((GC_PREALIGN_ENABLE != 0) && (s_pre_on == 0u) &&
-          (s_pt == (uint8_t)(cnt - 1)))
+    /* 进站预转: 只在本步最后一段、且该动作有爪子角度时启用.
+     * 路口不走这里, 仍是原地转完再平移. */
+    if ((GC_PREALIGN_ENABLE != 0) && (strafe == 0u) && (s_pre_on == 0u) &&
+        (s_pt == (uint8_t)(cnt - 1)))
+    {
+      float ang;
+
+      if (gc_claw_angle(PathPlan_GetStepAction(s_step), &ang) != 0u)
       {
-        float ang;
+        float dth = fabsf(gc_wrap180(ang - s_dir));
 
-        if (gc_claw_angle(PathPlan_GetStepAction(s_step), &ang) != 0u)
+        if (dth >= GC_PREALIGN_MIN_DEG)
         {
-          float dth = fabsf(gc_wrap180(ang - s_dir));
+          float px, py, pth, rem, trig;
 
-          if (dth >= GC_PREALIGN_MIN_DEG)
+          chassis_get_pose(&px, &py, &pth);
+          rem  = sqrtf((x1 - px) * (x1 - px) + (y1 - py) * (y1 - py));
+          trig = (dth <= 90.0f) ? (float)GC_PREALIGN_DEG90_MM
+                                : (float)GC_PREALIGN_DEG180_MM;
+
+          if (rem <= trig)
           {
-            float px, py, pth, rem, trig;
-
-            chassis_get_pose(&px, &py, &pth);
-            rem  = sqrtf((x1 - px) * (x1 - px) + (y1 - py) * (y1 - py));
-            trig = (dth <= 90.0f) ? (float)GC_PREALIGN_DEG90_MM
-                                  : (float)GC_PREALIGN_DEG180_MM;
-
-            if (rem <= trig)
-            {
-              s_pre_on  = 1u;
-              s_pre_ang = ang;
-            }
+            s_pre_on  = 1u;
+            s_pre_ang = ang;
           }
         }
       }
+    }
 
-      if (s_pre_on != 0u) tgt_th = s_pre_ang;
-
-      /* 平移 + 同时把车头转到目标航向(本段方向或进站动作角) */
-      arrived = chassis_move_to_heading((float)x1, (float)y1, tgt_th) ? 1u : 0u;
+    if (s_pre_on != 0u)
+    {
+      arrived = chassis_move_to_heading((float)x1, (float)y1, s_pre_ang) ? 1u : 0u;
     }
     else
     {
       arrived = chassis_move_to((float)x1, (float)y1) ? 1u : 0u;
     }
     if (arrived == 0u) return;                            /* 还在走 */
+
+    /* 横移到位后航向偏差仍大于 CH_TOL_DEG: 补一次转向, 再进下一段 */
+    if (strafe != 0u)
+    {
+      float err = fabsf(gc_wrap180(s_hdg_lock - gc_head_now()));
+
+      if (err > CH_TOL_DEG)
+      {
+        s_strafe_fix = 1u;
+        (void)chassis_headturn(s_hdg_lock);
+        return;
+      }
+    }
 
     if ((s_pt + 1u) < (uint8_t)cnt)
     {
@@ -638,7 +710,8 @@ void StartGyroTask(void *argument)
    * 共约 1s(阻塞), 所以放在任务里做。 */
   HWT101_Init(&huart3);
 
-  /* 陀螺不可用也必须放开 ready, 否则整车永远不动(底层会退化成 omega 积分航向) */
+  /* 这里只记录在不在线. ready 要等 chassis_set_pose 钉好航向才放开;
+   * 掉线由 chassis_set_gyro_status 停车并清 ready. */
   ok_old = HWT101_IsOnline() ? 1u : 0u;
   chassis_set_gyro_status(ok_old != 0u);
 

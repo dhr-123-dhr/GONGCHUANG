@@ -41,8 +41,8 @@
 #define MECANUM_STEPS_PER_MM    (MECANUM_STEPS_PER_REV / \
                                  (2.0f * MECANUM_PI * MECANUM_WHEEL_R_MM))
 
-/* ---- 单轮线速度上限(保护 16 位 ARR 与 42 步进) ---- */
-#define MECANUM_WHEEL_MAX_MM_S   350.0f
+/* ---- 单轮线速度上限。500mm/s 约 6790 步/s, 16 位 ARR 仍够用 ---- */
+#define MECANUM_WHEEL_MAX_MM_S   500.0f
 
 /* ---- 极性(实测反了就改 -1.0f) ---- */
 #define MECANUM_FLIP_Y        (1.0f)      /* 左右平移方向 */

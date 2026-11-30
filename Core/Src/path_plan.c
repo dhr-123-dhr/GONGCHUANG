@@ -31,6 +31,8 @@
 #include "hwt101.h"     /* 串口屏接收统一由 hwt101.c 的 UART4 中断回调分发 */
 #include "uart_tx.h"    /* 非阻塞 DMA 发送(环形队列), 中断里调用也不会阻塞 */
 #include "gc_config.h"  /* GC_PATH_HOLD_MS: 路径显示后的角度保持窗口 */
+#include "FreeRTOS.h"
+#include "task.h"
 #include <string.h>
 
 /* ==========================================================================
@@ -93,14 +95,9 @@ static PathPlanStep steps[STEP_MAX];         /* 任务步骤表 */
 static int16_t  step_count;                  /* 实际步数(无解的步已被删除) */
 
 static char     stop_text[HMI_T1_BUF_LEN];   /* 屏 t1 内容: 全路径节点号串 + 路网总长 */
-static uint16_t plan_seq;                    /* 每次成功生成路径 +1(外部用它检测"新计划") */
+static uint16_t plan_seq;                    /* 备用折线发布到执行器时 +1 */
 static uint32_t s_last_evt_tick;             /* 路径/ERR 最近一次上屏时刻(ms) */
 static char     frame_buf[FRAME_BUF_LEN];    /* $STEP 帧缓冲 */
-
-/* 全路径节点序列: 整个任务依次经过的所有路网节点(相邻重复已去重)
- * 口径与上位机 rn_path_vertex_seq() 一致 —— 含"直线穿过的中间节点" */
-static uint8_t  path_seq[STEP_MAX * RN_NODE_NUM];
-static int16_t  path_seq_len;
 
 /* ---- 串口收包状态机 ---- */
 static char     line_buf[PKT_LINE_BUF];      /* 当前消息缓冲(单条) */
@@ -109,7 +106,6 @@ static uint8_t  pkt_err;                     /* 本包出现过非法行(整包�
 static uint8_t  pkt_new;                     /* 本包已有内容, 正在等待包边界 */
 static uint32_t last_tick;                   /* 最后一个字节的到达时刻(HAL_GetTick) */
 static uint8_t  goal_fallback;               /* 1 = 屏还没发过 GOAL 行, 终点暂时跟随起点 */
-static int32_t  task_len;                    /* 本次任务的【路网总长】mm(不含启停区接入段) */
 
 /* ---- 本包缓存: 整个包先缓存, 等"包结束"再统一处理(因此与屏上的发送顺序无关) ---- */
 static uint8_t  pkt_have_start;              /* 本包出现过 START 行 */
@@ -119,7 +115,25 @@ static int16_t  pkt_goal_x,  pkt_goal_y;     /* 本包 GOAL 的坐标 */
 static int16_t  pkt_obs[OBS_MAX][2];         /* 本包缓存的障碍坐标 */
 static uint8_t  pkt_obs_n;                   /* 本包已缓存的障碍条数 */
 
-/* ---- 串口接收: 串口屏走 UART4 中断逐字节(接收缓冲在 hwt101.c 的 s_rx4[]) ---- */
+/* 待发布折线: build 只写这里. 执行器读的 steps[] 要等 EX_IDLE 才交换. */
+static PathPlanStep pend_steps[STEP_MAX];
+static int16_t  pend_step_count;
+/* 全路径节点序列(相邻重复已去重), 口径与上位机 rn_path_vertex_seq() 一致.
+ * 只留在备用计划里; 发布时把已经组好的 stop_text 交给执行器. */
+static uint8_t  pend_path_seq[STEP_MAX * RN_NODE_NUM];
+static int16_t  pend_path_seq_len;
+static int32_t  pend_task_len;               /* 路网总长 mm, 不含启停区接入段 */
+static char     pend_stop_text[HMI_T1_BUF_LEN];
+static uint8_t  pend_skip[STEP_MAX];         /* 本计划被跳过的动作码 */
+static uint8_t  pend_skip_n;
+static uint8_t  plan_pending;                /* 1 = 备用折线可发布 */
+
+/* UART 中断与任务之间只共享这个环形缓冲 */
+#define RX_RING_SZ  512u
+static uint8_t  rx_ring[RX_RING_SZ];
+static volatile uint16_t rx_head;
+static volatile uint16_t rx_tail;
+static volatile uint8_t  rx_overflow;
 
 /* ==========================================================================
  * 三、小工具函数(全整型, 不用 sprintf, 省 Flash)
@@ -304,8 +318,11 @@ static uint8_t snap_node(int16_t x, int16_t y, uint8_t *out)
             best   = i;
         }
     }
-    if (found) *out = best;
-    return found;
+    if (!found) return 0;
+    /* 远于 SNAP_MAX_MM 不算吸附成功(平方比较, 避免开方) */
+    if (best_d > ((int32_t)SNAP_MAX_MM * (int32_t)SNAP_MAX_MM)) return 0;
+    *out = best;
+    return 1;
 }
 
 /* 曼哈顿距离(与边权同量纲, 可采纳启发式) */
@@ -428,24 +445,24 @@ static uint8_t add_step(uint8_t action, uint8_t from_node, uint8_t to_node,
     int16_t       k;
     PathPlanStep *st;
 
-    if (step_count >= STEP_MAX) return 0;
+    if (pend_step_count >= STEP_MAX) return 0;
     if (!astar(from_node, to_node, path, &n)) return 0;     /* 该段无解 -> 删除本步 */
 
     for (k = 1; k < n; k++)                                 /* 累加本段路网长度(不含接入段) */
     {
-        task_len += manhattan(path[k - 1], path[k]);
+        pend_task_len += manhattan(path[k - 1], path[k]);
     }
     for (k = 0; k < n; k++)                                 /* 记录全路径节点(相邻重复去重) */
     {
-        if (path_seq_len > 0 && path_seq[path_seq_len - 1] == path[k]) continue;
-        if (path_seq_len < (int16_t)(STEP_MAX * RN_NODE_NUM))
+        if (pend_path_seq_len > 0 && pend_path_seq[pend_path_seq_len - 1] == path[k]) continue;
+        if (pend_path_seq_len < (int16_t)(STEP_MAX * RN_NODE_NUM))
         {
-            path_seq[path_seq_len] = path[k];
-            path_seq_len++;
+            pend_path_seq[pend_path_seq_len] = path[k];
+            pend_path_seq_len++;
         }
     }
 
-    st            = &steps[step_count];
+    st            = &pend_steps[pend_step_count];
     st->action    = action;
     st->stop_node = to_node;
     st->count     = 0;
@@ -490,46 +507,61 @@ static uint8_t add_step(uint8_t action, uint8_t from_node, uint8_t to_node,
             st->count++;
         }
     }
-    step_count++;
+    pend_step_count++;
     return 1;
 }
 
-/* 生成整任务(2 + 3*TASK_ROUNDS 步); 返回 1 = 成功, 0 = 起点/终点不可用 */
+static void note_skip(uint8_t act)
+{
+    if (pend_skip_n < STEP_MAX)
+    {
+        pend_skip[pend_skip_n] = act;
+        pend_skip_n++;
+    }
+}
+
+/* 生成整任务, 只写入备用折线. 返回 1 = 成功, 0 = 起点/终点不可用.
+ * 终点 snap 或 ACT_BACK 失败时, 即使第 0 步已经写下, 也整包失败. */
 static uint8_t build_task(void)
 {
     uint8_t cur_node;                       /* 上一步"保留成功"的停靠节点 */
     uint8_t node;
     uint8_t r;
 
-    step_count   = 0;
-    task_len     = 0;
-    path_seq_len = 0;
+    pend_step_count   = 0;
+    pend_task_len     = 0;
+    pend_path_seq_len = 0;
+    pend_skip_n       = 0;
     if (!have_start) return 0;                  /* 连起点都没收到 -> 无法计算 */
     /* 说明: 若屏幕从来没发过 GOAL 行, 终点已由 START 行兜底为"起点坐标"(见 handle_line) */
     if (!have_goal) return 0;
 
     /* 第 0 步: 起点启停区(本段 = 起点中心 + 起始节点, 带起点接入段) */
     if (!snap_node(start_x, start_y, &cur_node)) return 0;   /* 起点无可用节点 -> 整任务作废 */
-    steps[0].action    = ACT_START;
-    steps[0].stop_node = cur_node;
-    steps[0].count     = 0;
+    pend_steps[0].action    = ACT_START;
+    pend_steps[0].stop_node = cur_node;
+    pend_steps[0].count     = 0;
     if (!(start_x == NODE_X[cur_node] && start_y == NODE_Y[cur_node]))
     {
-        steps[0].x[steps[0].count] = start_x;               /* 接入段首点 = 车的当前位置 */
-        steps[0].y[steps[0].count] = start_y;
-        steps[0].count++;
+        pend_steps[0].x[pend_steps[0].count] = start_x;     /* 接入段首点 = 车的当前位置 */
+        pend_steps[0].y[pend_steps[0].count] = start_y;
+        pend_steps[0].count++;
     }
-    steps[0].x[steps[0].count] = NODE_X[cur_node];
-    steps[0].y[steps[0].count] = NODE_Y[cur_node];
-    steps[0].count++;
-    step_count = 1;
-    path_seq[path_seq_len] = cur_node;          /* 全路径的第 1 个节点 = 起点节点 */
-    path_seq_len++;
+    pend_steps[0].x[pend_steps[0].count] = NODE_X[cur_node];
+    pend_steps[0].y[pend_steps[0].count] = NODE_Y[cur_node];
+    pend_steps[0].count++;
+    pend_step_count = 1;
+    pend_path_seq[pend_path_seq_len] = cur_node; /* 全路径的第 1 个节点 = 起点节点 */
+    pend_path_seq_len++;
 
-    /* 第 1 步: 读取二维码板 */
+    /* 第 1 步: 读取二维码板. 失败则跳过, 动作码记到屏上, 不静默 */
     if (snap_node(QR_X, QR_Y, &node) && add_step(ACT_QR, cur_node, node, 0, 0))
     {
         cur_node = node;
+    }
+    else
+    {
+        note_skip(ACT_QR);
     }
     /* 之后每轮: 原料区取料 -> 粗加工区加工 -> 暂存区放料 */
     for (r = 0; r < TASK_ROUNDS; r++)
@@ -538,22 +570,34 @@ static uint8_t build_task(void)
         {
             cur_node = node;
         }
+        else
+        {
+            note_skip(ACT_RAW);
+        }
         if (snap_node(ROUGH_X, ROUGH_Y, &node) && add_step(ACT_ROUGH, cur_node, node, 0, 0))
         {
             cur_node = node;
+        }
+        else
+        {
+            note_skip(ACT_ROUGH);
         }
         if (snap_node(TMP_X, TMP_Y, &node) && add_step(ACT_TMP, cur_node, node, 0, 0))
         {
             cur_node = node;
         }
+        else
+        {
+            note_skip(ACT_TMP);
+        }
     }
-    /* 最后一步: 返回终点启停区(带终点接入段 = 车要停进启停区中心) */
-    if (snap_node(goal_x, goal_y, &node) && add_step(ACT_BACK, cur_node, node, 0, 1))
+    /* 最后一步: 返回终点启停区. 失败则整包作废(第 0 步也不发布) */
+    if (!snap_node(goal_x, goal_y, &node) || !add_step(ACT_BACK, cur_node, node, 0, 1))
     {
-        cur_node = node;
+        return 0;
     }
-    (void)cur_node;                                          /* 末次赋值不再使用, 消除告警 */
-    return (step_count >= 1) ? 1 : 0;
+    (void)cur_node;
+    return 1;
 }
 
 /* ==========================================================================
@@ -566,25 +610,38 @@ static uint8_t build_task(void)
  *     "7-8-5-4-5-8-5-2-3-6-5-8-5-2-3-6-5-8-7,16800" */
 static void build_stop_text(void)
 {
-    char    *p = stop_text;
+    char    *p = pend_stop_text;
     int16_t  i;
+    uint8_t  s;
 
-    if (step_count <= 0 || path_seq_len <= 0)
+    if (pend_step_count <= 0 || pend_path_seq_len <= 0)
     {
         p = put_str(p, "ERR");
         *p = '\0';
         return;
     }
-    for (i = 0; i < path_seq_len; i++)                      /* 全路径节点号(显示用 1~9) */
+    for (i = 0; i < pend_path_seq_len; i++)                 /* 全路径节点号(显示用 1~9) */
     {
         if (i > 0)
         {
             *p++ = '-';
         }
-        p = put_int(p, (int32_t)path_seq[i] + 1);
+        p = put_int(p, (int32_t)pend_path_seq[i] + 1);
     }
     *p++ = ',';                                             /* 追加路网总长(mm) */
-    p = put_int(p, task_len);
+    p = put_int(p, pend_task_len);
+    if (pend_skip_n > 0)                                    /* 被跳过的中间工位动作码 */
+    {
+        p = put_str(p, " SKIP:");
+        for (s = 0; s < pend_skip_n; s++)
+        {
+            if (s > 0)
+            {
+                *p++ = ',';
+            }
+            p = put_int(p, (int32_t)pend_skip[s]);
+        }
+    }
     *p = '\0';
 }
 
@@ -637,7 +694,7 @@ void PathPlan_SendText(const char *txt)
 }
 
 /* 事件文本(路径/ERR): 只发一次, 并记录时刻, 角度刷新据此保持 */
-static void hmi_send_event(const char *txt)
+void PathPlan_SendEvent(const char *txt)
 {
     s_last_evt_tick = HAL_GetTick();
     PathPlan_SendText(txt);
@@ -683,17 +740,18 @@ uint32_t PathPlan_GetLastEventTick(void)
  * 八、对外运行入口
  * ========================================================================== */
 
-/* 生成整任务, 并把"停靠节点号串"发到屏 t1; 返回 1 = 成功 */
+/* 生成整任务写入备用折线, 屏上发路径或 ERR. plan_seq 要等空闲发布才 +1 */
 uint8_t PathPlan_RunTask(void)
 {
     if (!build_task())
     {
-        hmi_send_event("ERR");               /* 起点/终点不可用 -> 整任务作废 */
+        plan_pending = 0;                    /* 失败的这包不发布, 序号不动 */
+        PathPlan_SendEvent("ERR");           /* 起点/终点不可用 -> 整任务作废 */
         return 0;
     }
     build_stop_text();
-    hmi_send_event(stop_text);
-    plan_seq++;
+    PathPlan_SendEvent(pend_stop_text);
+    plan_pending = 1;
     return 1;
 }
 
@@ -704,33 +762,53 @@ uint8_t PathPlan_RunOneLeg(void)
 
     if (!have_start || !have_goal)
     {
-        hmi_send_event("ERR");
+        PathPlan_SendEvent("ERR");
         return 0;
     }
     if (!snap_node(start_x, start_y, &s) || !snap_node(goal_x, goal_y, &g))
     {
-        hmi_send_event("ERR");
+        PathPlan_SendEvent("ERR");
         return 0;
     }
-    step_count   = 0;
-    task_len     = 0;
-    path_seq_len = 0;
+    pend_step_count   = 0;
+    pend_task_len     = 0;
+    pend_path_seq_len = 0;
+    pend_skip_n       = 0;
     if (!add_step(ACT_START, s, g, 1, 1))
     {
-        step_count = 0;
-        hmi_send_event("NO_PATH");           /* 该段无通路 */
+        pend_step_count = 0;
+        plan_pending = 0;
+        PathPlan_SendEvent("NO_PATH");       /* 该段无通路 */
         return 0;
     }
     build_stop_text();
-    hmi_send_event(stop_text);
-    plan_seq++;
+    PathPlan_SendEvent(pend_stop_text);
+    plan_pending = 1;
     return 1;
 }
 
-/* 新计划序号: 每次成功生成路径 +1, 底盘执行器用它判断"该重新跑一遍了" */
+/* 已发布序号. 备用折线换上执行器时才 +1 */
 uint16_t PathPlan_GetPlanSeq(void)
 {
     return plan_seq;
+}
+
+uint8_t PathPlan_HasPending(void)
+{
+    return plan_pending;
+}
+
+/* 把备用折线换成正在执行的那份. 调用方必须处于 EX_IDLE. */
+uint8_t PathPlan_PublishPending(void)
+{
+    if (plan_pending == 0u) return 0;
+
+    memcpy(steps, pend_steps, sizeof(steps));
+    step_count = pend_step_count;
+    memcpy(stop_text, pend_stop_text, sizeof(stop_text));
+    plan_pending = 0u;
+    plan_seq++;
+    return 1;
 }
 
 /* ==========================================================================
@@ -834,6 +912,7 @@ static void packet_finish(void)
 {
     uint8_t i;
     uint8_t ok = 1;
+    uint8_t saved_edge[RN_EDGE_NUM];
 
     if (!pkt_new && !pkt_err)
     {
@@ -842,6 +921,7 @@ static void packet_finish(void)
 
     if (!pkt_err)
     {
+        memcpy(saved_edge, edge_blocked, sizeof(saved_edge));
         if (pkt_have_start)
         {
             obs_clear();                             /* ① 本包带 START -> 全量刷新 */
@@ -853,6 +933,10 @@ static void packet_finish(void)
                 ok = 0;
                 break;
             }
+        }
+        if (!ok)
+        {
+            memcpy(edge_blocked, saved_edge, sizeof(saved_edge)); /* 半套封边作废 */
         }
         if (ok && pkt_have_start)                    /* ③ 起点(+终点兜底) */
         {
@@ -878,7 +962,7 @@ static void packet_finish(void)
 
     if (pkt_err || !ok)
     {
-        hmi_send_event("ERR");                    /* 整包作废 */
+        PathPlan_SendEvent("ERR");                /* 整包作废 */
     }
     else
     {
@@ -904,8 +988,45 @@ static uint8_t tail_keyword_len(void)
     return 0;
 }
 
-/* 逐字节喂入(在 UART4 接收中断里由 hwt101.c 调用, 本文件不碰中断底层) */
-void PathPlan_OnRxByte(uint8_t b)
+/* 中断里只入环. 解析、封边、A* 都放在任务里的 PathPlan_Tick. */
+static void rx_push(uint8_t b)
+{
+    UBaseType_t mask;
+    uint16_t    head;
+    uint16_t    next;
+
+    mask = taskENTER_CRITICAL_FROM_ISR();
+    head = rx_head;
+    next = (uint16_t)((head + 1u) % RX_RING_SZ);
+    if (next == rx_tail)
+    {
+        rx_overflow = 1u;
+    }
+    else
+    {
+        rx_ring[head] = b;
+        rx_head = next;
+    }
+    taskEXIT_CRITICAL_FROM_ISR(mask);
+}
+
+static uint8_t rx_pop(uint8_t *b)
+{
+    uint8_t has = 0u;
+
+    taskENTER_CRITICAL();
+    if (rx_head != rx_tail)
+    {
+        *b = rx_ring[rx_tail];
+        rx_tail = (uint16_t)((rx_tail + 1u) % RX_RING_SZ);
+        has = 1u;
+    }
+    taskEXIT_CRITICAL();
+    return has;
+}
+
+/* 任务上下文里消化 1 个字节(原来写在中断里的状态机) */
+static void rx_consume(uint8_t b)
 {
     last_tick = HAL_GetTick();
 
@@ -954,9 +1075,31 @@ void PathPlan_OnRxByte(uint8_t b)
     }
 }
 
-/* 在 while(1) 里调用: 200ms 空闲同样算一个包边界 */
+/* 逐字节喂入(在 UART4 接收中断里由 hwt101.c 调用, 本文件不碰中断底层) */
+void PathPlan_OnRxByte(uint8_t b)
+{
+    rx_push(b);
+}
+
+/* 在任务里调用: 先把环形缓冲里的字节解析完, 空闲再收包 */
 void PathPlan_Tick(void)
 {
+    uint8_t b;
+
+    if (rx_overflow != 0u)
+    {
+        taskENTER_CRITICAL();
+        rx_overflow = 0u;
+        taskEXIT_CRITICAL();
+        pkt_err = 1u;
+        pkt_new = 1u;
+    }
+
+    while (rx_pop(&b))
+    {
+        rx_consume(b);
+    }
+
     /* 注意: 屏可能一个结束符都不发, 所以这里不能只看 pkt_new/pkt_err,
        必须把"缓冲区里还攒着没处理的字节"(line_len > 0) 也算作待处理内容 */
     if (line_len == 0 && !pkt_new && !pkt_err) return;
@@ -1017,6 +1160,13 @@ void PathPlan_Init(void)
 
     stop_text[0] = '\0';
     frame_buf[0] = '\0';
+    pend_stop_text[0] = '\0';
+    pend_step_count = 0;
+    pend_skip_n = 0;
+    plan_pending = 0;
+    rx_head = 0;
+    rx_tail = 0;
+    rx_overflow = 0;
 
     (void)YELLOW_BLOCK;                      /* 4 个黄块仅作地图记录, 不参与 A* */
 

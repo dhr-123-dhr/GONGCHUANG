@@ -31,8 +31,8 @@
 /* ================= 可调参数(只改这一段) ================= */
 
 /* ---- 平移: 梯形速度规划(匀加速 -> 匀速 -> 匀减速) ---- */
-#define CH_V_MAX_MM        300.0f    /* 匀速段最高速度 mm/s(单轮上限 350, 300 给转向留余量) */
-#define CH_A_MAX_MM        150.0f    /* 加/减速度 mm/s^2(第一级, 实测稳了再往 180 推) */
+#define CH_V_MAX_MM        500.0f    /* 匀速段最高速度 mm/s, 直道用满单轮上限 */
+#define CH_A_MAX_MM       1000.0f    /* 加/减速度 mm/s^2. 900mm 直道上留出匀速段 */
 #define CH_V_MIN_MM         25.0f    /* 起步速度: 跳过步进低速死区(对齐 Robot 的 MIN_SPEED) */
 #define CH_TOL_MM            0.3f    /* 平移到位容差 mm(0.3mm≈4 步; 1.0mm 会让每段多留 0.9mm 残差) */
 
@@ -43,6 +43,8 @@
 #define CH_W_MIN_DPS         5.0f    /* 转向起步角速度 deg/s(对齐 Robot) */
 #define CH_W_HOLD_DPS       25.0f    /* 平移锁车头的纠偏上限 deg/s  */
 #define CH_HOLD_KP           4.0f    /* 平移锁车头比例增益 1/s(立即响应, 抗扰动用) */
+/* 锁航向阻尼: omega = KP*e_th - KD*yaw_rate. 无量纲, 故意很小, 上车再调. */
+#define CH_HOLD_KD           0.05f
 #define CH_A_ROT_DPS2      120.0f    /* 角加速度 deg/s^2 */
 #define CH_TOL_DEG           0.2f    /* 角度到位容差 deg(别给 0.1: 实车陀螺 yaw 抖动 ±0.05~0.1°) */
 #define CH_MOVEH_TOL_DEG     1.0f    /* 边走边转时的航向容差 deg(到站后爪子精对准仍用 CH_TOL_DEG) */
@@ -55,7 +57,7 @@
  * 每个控制拍限制"速度矢量"的变化量, 而不是只限幅值。
  * 这样目标方向从 +X 切到 +Y 时速度会连续旋转; 否则 ch_trap 只看新方向上的
  * 投影(≈0), 会把速度直接归零再重加速, 拐角处必然顿一下。 */
-#define CH_A_VEC_MM        150.0f    /* 速度矢量每拍变化上限 mm/s^2(与 CH_A_MAX_MM 同量级) */
+#define CH_A_VEC_MM       1000.0f    /* 速度矢量每拍变化上限 mm/s^2(与 CH_A_MAX_MM 同量级) */
 
 /* ---- 到位判定 ---- */
 #define CH_ARRIVE_MS        20u      /* 连续满足多少拍(1ms/拍)才算到位 */
@@ -94,6 +96,12 @@ extern Chassis_Debug g_chassis_dbg;
 void  chassis_init(void);
 bool  chassis_ready(void);
 void  chassis_set_pose(float x_mm, float y_mm, float theta_deg);  /* theta_deg = 场地系绝对航向 */
+/* 只改 yaw_off 和 theta, 不清速度/目标/状态. 陀螺重新在线后的 ready 仍要等 set_pose. */
+void  chassis_pin_heading(float theta_deg);
+bool  chassis_gyro_ok(void);
+/* 启停区1: 左后/右后当作新的前轮, 车头仍用场地航向 270 朝扫码区开. */
+void  chassis_set_nose_reverse(bool on);
+bool  chassis_nose_reversed(void);
 
 /* 陀螺仪注入(gyroTask 调用) */
 void  chassis_feed_yaw(float yaw_deg);

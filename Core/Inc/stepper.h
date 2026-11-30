@@ -45,7 +45,7 @@
 #define STEPPER_TIMER_FREQ_HZ    1000000UL
 
 #define STEPPER_MIN_STEP_S          16.0f
-#define STEPPER_MAX_STEP_S        5000.0f
+#define STEPPER_MAX_STEP_S        7200.0f
 #define STEPPER_MAX_DELTA_STEP_S   250.0f
 
 typedef struct {
