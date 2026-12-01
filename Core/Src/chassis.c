@@ -515,26 +515,19 @@ void chassis_tick(void)
     }
     else
     {
-        /* 锁航向: 比例减一点角速度阻尼, 再限幅. 原地转和边走边转仍走上面的梯形.
-         * 刚从原地转切过来时 omega 还有十几度/秒, 一拍打到目标会把车头甩回来.
-         * 这段按 CH_A_ROT_DPS2 靠过去. 进站预转的细锁仍一拍跟上. */
+        /* 锁航向: 纯 PD, omega = KP*e_th - KD*yaw_rate, 再限幅.
+         * 原地转和边走边转仍走上面的梯形.
+         *
+         * 这里曾加过一道 CH_A_ROT_DPS2(120°/s^2) 的拍级斜率限幅, 想压"原地转剩 1°
+         * 切平移"那一拍的甩动. 但实测(含死区/齿隙的仿真复核): 那道限幅把每拍变化
+         * 钳死在 0.12°/s, D 项根本发不上力, 一次甩动变成持续来回摆、进不了容差.
+         * 正解是: 交棒保留正确 theta_t(chassis_move_to 已保证) + 够大的 KD 在交棒
+         * 那一拍就把 +14°/s 刹住, 消能交给 D 项, 不再用人为斜率限幅. */
         float t = CH_HOLD_KP * e_th - CH_HOLD_KD * yaw_rate;
 
         if (t >  CH_W_HOLD_DPS) t =  CH_W_HOLD_DPS;
         if (t < -CH_W_HOLD_DPS) t = -CH_W_HOLD_DPS;
-        if ((state == CHASSIS_MOVING) && (heading_act == 0u))
-        {
-            float dv = t - omega_dps;
-            float lim = CH_A_ROT_DPS2 * dt;
-
-            if (dv >  lim) dv =  lim;
-            if (dv < -lim) dv = -lim;
-            omega_dps += dv;
-        }
-        else
-        {
-            omega_dps = t;
-        }
+        omega_dps = t;
     }
     omega = omega_dps * CH_DEG2RAD;     /* rad/s: 逆解用. 不拿它积分 theta */
 

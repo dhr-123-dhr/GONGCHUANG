@@ -43,8 +43,11 @@
 #define CH_W_MIN_DPS         5.0f    /* 转向起步角速度 deg/s(对齐 Robot) */
 #define CH_W_HOLD_DPS       25.0f    /* 平移锁车头的纠偏上限 deg/s  */
 #define CH_HOLD_KP           4.0f    /* 平移锁车头比例增益 1/s(立即响应, 抗扰动用) */
-/* 锁航向阻尼: omega = KP*e_th - KD*yaw_rate. 无量纲, 故意很小, 上车再调. */
-#define CH_HOLD_KD           0.05f
+/* 锁航向阻尼: omega = KP*e_th - KD*yaw_rate.
+ * KD 必须够大才能压住"原地转剩 1° 切平移"(e_th≈1°, yaw_rate≈14°/s)那一刻的角速度:
+ *   KP*1=4; 要 PD 输出<=0(开始刹车) 需 KD>=4/14≈0.29. 旧值 0.05 时输出仍 +3.3 刹不住.
+ * 0.05 太小=纯 P 无阻尼, 转向收尾会来回摆. 取 0.30 起步, 台架按尾巴收敛再微调. */
+#define CH_HOLD_KD           0.30f
 #define CH_A_ROT_DPS2      120.0f    /* 角加速度 deg/s^2 */
 #define CH_TOL_DEG           0.2f    /* 角度到位容差 deg(别给 0.1: 实车陀螺 yaw 抖动 ±0.05~0.1°) */
 #define CH_MOVEH_TOL_DEG     1.0f    /* 边走边转时的航向容差 deg(到站后爪子精对准仍用 CH_TOL_DEG) */
