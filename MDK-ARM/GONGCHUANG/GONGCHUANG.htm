@@ -3,7 +3,7 @@
 <title>Static Call Graph - [GONGCHUANG\GONGCHUANG.axf]</title></head>
 <body><HR>
 <H1>Static Call Graph for image GONGCHUANG\GONGCHUANG.axf</H1><HR>
-<BR><P>#&#060CALLGRAPH&#062# ARM Linker, 5060528: Last Updated: Tue Dec 01 00:28:25 2026
+<BR><P>#&#060CALLGRAPH&#062# ARM Linker, 5060528: Last Updated: Tue Dec 01 19:30:28 2026
 <BR><P>
 <H3>Maximum Stack Usage =        460 bytes + Unknown(Functions without stacksize, Cycles, Untraceable Function Pointers)</H3><H3>
 Call chain for Maximum Stack Depth:</H3>
@@ -1595,7 +1595,7 @@ Global Symbols
 </UL>
 
 <P><STRONG><a name="[63]"></a>StartChassisTask</STRONG> (Thumb, 34 bytes, Stack size 24 bytes, freertos.o(i.StartChassisTask))
-<BR><BR>[Stack]<UL><LI>Max Depth = 312<LI>Call Chain = StartChassisTask &rArr; chassis_tick &rArr; ch_trap &rArr; __hardfp_sqrtf &rArr; __set_errno
+<BR><BR>[Stack]<UL><LI>Max Depth = 240<LI>Call Chain = StartChassisTask &rArr; chassis_tick &rArr; ch_trap &rArr; __hardfp_sqrtf &rArr; __set_errno
 </UL>
 <BR>[Calls]<UL><LI><a href="#[103]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;xTaskGetTickCount
 <LI><a href="#[107]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;vTaskDelayUntil
@@ -1979,7 +1979,7 @@ Global Symbols
 <BR>[Called By]<UL><LI><a href="#[dc]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MX_FREERTOS_Init
 </UL>
 
-<P><STRONG><a name="[138]"></a>chassis_move_to</STRONG> (Thumb, 144 bytes, Stack size 24 bytes, chassis.o(i.chassis_move_to))
+<P><STRONG><a name="[138]"></a>chassis_move_to</STRONG> (Thumb, 162 bytes, Stack size 24 bytes, chassis.o(i.chassis_move_to))
 <BR><BR>[Stack]<UL><LI>Max Depth = 24<LI>Call Chain = chassis_move_to
 </UL>
 <BR>[Calls]<UL><LI><a href="#[133]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;ch_fabs
@@ -2074,8 +2074,8 @@ Global Symbols
 <LI><a href="#[109]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;gc_run_step
 </UL>
 
-<P><STRONG><a name="[104]"></a>chassis_tick</STRONG> (Thumb, 1350 bytes, Stack size 216 bytes, chassis.o(i.chassis_tick))
-<BR><BR>[Stack]<UL><LI>Max Depth = 288<LI>Call Chain = chassis_tick &rArr; ch_trap &rArr; __hardfp_sqrtf &rArr; __set_errno
+<P><STRONG><a name="[104]"></a>chassis_tick</STRONG> (Thumb, 1406 bytes, Stack size 144 bytes, chassis.o(i.chassis_tick))
+<BR><BR>[Stack]<UL><LI>Max Depth = 216<LI>Call Chain = chassis_tick &rArr; ch_trap &rArr; __hardfp_sqrtf &rArr; __set_errno
 </UL>
 <BR>[Calls]<UL><LI><a href="#[132]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;ch_trap
 <LI><a href="#[134]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;ch_norm
@@ -2638,8 +2638,8 @@ Local Symbols
 <BR><BR>[Called By]<UL><LI><a href="#[109]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;gc_run_step
 </UL>
 
-<P><STRONG><a name="[109]"></a>gc_run_step</STRONG> (Thumb, 1338 bytes, Stack size 96 bytes, freertos.o(i.gc_run_step))
-<BR><BR>[Stack]<UL><LI>Max Depth = 436<LI>Call Chain = gc_run_step &rArr; PathPlan_SendEvent &rArr; PathPlan_SendText &rArr; UartTx_Send &rArr; tx_kick &rArr; HAL_UART_Transmit_DMA &rArr; HAL_DMA_Start_IT &rArr; DMA_SetConfig
+<P><STRONG><a name="[109]"></a>gc_run_step</STRONG> (Thumb, 1188 bytes, Stack size 88 bytes, freertos.o(i.gc_run_step))
+<BR><BR>[Stack]<UL><LI>Max Depth = 428<LI>Call Chain = gc_run_step &rArr; PathPlan_SendEvent &rArr; PathPlan_SendText &rArr; UartTx_Send &rArr; tx_kick &rArr; HAL_UART_Transmit_DMA &rArr; HAL_DMA_Start_IT &rArr; DMA_SetConfig
 </UL>
 <BR>[Calls]<UL><LI><a href="#[13d]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;chassis_stop
 <LI><a href="#[13f]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;chassis_set_pose

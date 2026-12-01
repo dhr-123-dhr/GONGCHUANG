@@ -273,9 +273,13 @@ bool chassis_move_to(float x_mm, float y_mm)
         (ch_fabs(x_mm - s_ch.tx) > 0.5f) ||
         (ch_fabs(y_mm - s_ch.ty) > 0.5f))
     {
+        uint8_t from_turn = (s_ch.state == CHASSIS_TURNING) ? 1u : 0u;
+
         s_ch.tx = x_mm;
         s_ch.ty = y_mm;
-        s_ch.theta_t = s_ch.theta;      /* 锁定当前航向, 平移过程中纠偏 */
+        /* 原地转差进 1° 就切平移时, 保留 headturn 写下的段方向.
+         * 改成当前航向会把目标锁在还差约 1° 的地方, 残余角速度再把车头甩过这个角. */
+        if (from_turn == 0u) s_ch.theta_t = s_ch.theta;
         s_ch.heading_act = 0u;
 
         s_ch.state   = CHASSIS_MOVING;
@@ -511,12 +515,26 @@ void chassis_tick(void)
     }
     else
     {
-        /* 锁航向: 比例减一点角速度阻尼, 再限幅. 原地转和边走边转仍走上面的梯形 */
+        /* 锁航向: 比例减一点角速度阻尼, 再限幅. 原地转和边走边转仍走上面的梯形.
+         * 刚从原地转切过来时 omega 还有十几度/秒, 一拍打到目标会把车头甩回来.
+         * 这段按 CH_A_ROT_DPS2 靠过去. 进站预转的细锁仍一拍跟上. */
         float t = CH_HOLD_KP * e_th - CH_HOLD_KD * yaw_rate;
 
         if (t >  CH_W_HOLD_DPS) t =  CH_W_HOLD_DPS;
         if (t < -CH_W_HOLD_DPS) t = -CH_W_HOLD_DPS;
-        omega_dps = t;
+        if ((state == CHASSIS_MOVING) && (heading_act == 0u))
+        {
+            float dv = t - omega_dps;
+            float lim = CH_A_ROT_DPS2 * dt;
+
+            if (dv >  lim) dv =  lim;
+            if (dv < -lim) dv = -lim;
+            omega_dps += dv;
+        }
+        else
+        {
+            omega_dps = t;
+        }
     }
     omega = omega_dps * CH_DEG2RAD;     /* rad/s: 逆解用. 不拿它积分 theta */
 

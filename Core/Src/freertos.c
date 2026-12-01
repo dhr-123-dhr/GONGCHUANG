@@ -422,29 +422,9 @@ static void gc_run_step(TickType_t now)
   {
     uint8_t arrived;
 
-    /* 出库接入段: 距第一个路网点小于提前量就切到下一步, 速度不归零, 也不进爪子步骤.
-     * 下一步方向已经对着就直接走; 不对则原地转, 不再边走边拧. */
-    if ((is_acc != 0u) && (strafe != 0u) && (s_step < (uint16_t)last))
-    {
-      float px, py, pth, rem;
-      int16_t ncnt;
-
-      chassis_get_pose(&px, &py, &pth);
-      rem = sqrtf(((float)x1 - px) * ((float)x1 - px) +
-                  ((float)y1 - py) * ((float)y1 - py));
-      ncnt = PathPlan_GetStepPointCount((int16_t)(s_step + 1u));
-      if ((rem < (float)GC_PASS_LOOKAHEAD_MM) && (ncnt >= 2))
-      {
-        s_step++;
-        s_pt = 1u;
-        s_strafe_fix = 0u;
-        s_lock_valid = 0u;
-        s_ex = EX_TURN;     /* 下一拍: 方向已对上就直接走, 不对就原地转 */
-        return;
-      }
-    }
-
-    /* 接入/驶出段横移: 记住起步航向, 到位后再决定要不要补转 */
+    /* 接入/驶出段横移: 开到路网点再停, 车心落在节点上.
+     * 这段只有约 212mm, 提前 150mm 切下一段会在离出发点更近的地方就拐上直路.
+     * 记住起步航向, 到位后再决定要不要补转. */
     if (strafe != 0u)
     {
       if ((s_lock_valid == 0u) || (s_lock_step != s_step) || (s_lock_pt != s_pt))
