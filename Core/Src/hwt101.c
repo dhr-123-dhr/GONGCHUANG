@@ -292,7 +292,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 
 /**
   * @brief 启动串口屏(UART4)的单字节中断接收
-  * @note  串口屏与 IMU 共用本文件的 HAL_UART_RxCpltCallback, 所以
+  * @note  串口屏与  IMU 共用本文件的 HAL_UART_RxCpltCallback, 所以
   *        接收缓冲与重新挂接都放在这里, 避免两个文件各用一个缓冲导致首字节错位
   */
 void HWT101_StartScreenRx(void)

@@ -81,6 +81,14 @@ const osThreadAttr_t gyroTask_attributes = {
   .priority = (osPriority_t) osPriorityHigh,
 };
 
+/* t1 计时状态(无条件编译: gc_theta_tick 与执行器都要用).
+ * 放在 BRINGUP_MODE 条件块之外, 保证切换到其它 BRINGUP_MODE 也能编过. */
+static uint8_t    s_timing;       /* 1 = 正在计时(从开跑到回出发点) */
+static TickType_t s_t_run_start;  /* 计时起点(车刚开始动那一刻) */
+static TickType_t s_t_run_end;    /* 计时终点(回到出发点/任务结束那一刻) */
+static uint32_t   s_t_theta;      /* t1 计时刷新 10Hz 节拍(HAL_GetTick, ms) */
+static uint32_t   s_t_show = 0xFFFFFFFFu; /* 上次显示的分位值; 初值非0, 保证上电先发一次"0.0" */
+
 #if (BRINGUP_MODE == 2)
 /* ============ 路径执行器状态(命令层, 最低优先级) ============
  * 流程: 屏发整包 -> path_plan 内部跑 A* + 刷屏 -> 等 GC_RUN_DELAY_MS -> 逐段执行
@@ -331,6 +339,9 @@ static void gc_run_step(TickType_t now)
       s_pt     = 1;
       s_strafe_fix = 0u;
       s_lock_valid = 0u;
+      /* 新任务: 清上一趟的计时定格, 让 t1 回到 0.0, 等开跑重新计 */
+      s_t_run_end = 0u;
+      s_t_show    = 0xFFFFFFFFu;
       s_t_wait = now + pdMS_TO_TICKS(GC_RUN_DELAY_MS);
       s_ex     = EX_DELAY;
     }
@@ -361,6 +372,9 @@ static void gc_run_step(TickType_t now)
         chassis_pin_heading(s_field_hdg);
       }
       s_ex = EX_TURN;
+      /* 车即将动: 计时起点 */
+      s_t_run_start = now;
+      s_timing      = 1u;
     }
     return;
   }
@@ -549,8 +563,15 @@ static void gc_run_step(TickType_t now)
     s_step++;
     s_pt = 1;
 
-    if (s_step > (uint16_t)last) { s_ex = EX_IDLE; chassis_stop(); } /* 全部跑完 -> 复位 */
-    else                         s_ex = EX_TURN;
+    if (s_step > (uint16_t)last)
+    {
+      s_ex = EX_IDLE; chassis_stop();          /* 全部跑完 -> 复位 */
+      if (s_timing) { s_t_run_end = now; s_timing = 0u; }  /* 计时终点(定格) */
+    }
+    else
+    {
+      s_ex = EX_TURN;
+    }
   }
 }
 
@@ -559,30 +580,74 @@ static void gc_run_step(TickType_t now)
 /* 注: BRINGUP_MODE / 表已上移到文件头(USER CODE PD / Variables),
  *     因为命令层(现在在 defaultTask 里)要用到它们。 */
 
-/* ==================== t1 航向显示(两种模式共用) ==================== */
-static uint32_t s_t_theta;          /* 10Hz 刷新节拍(HAL_GetTick, ms) */
+/* ==================== t1 计时显示(两种模式共用) ====================
+ * 需求(2026-12): 陀螺航向 与 路径节点串 显示均已测试完成, 关掉;
+ *   t1 只显示"从车开始动 -> 回到出发点"的耗时(秒, 一位小数).
+ * 计时起点: EX_DELAY 结束车将动那一拍(s_t_run_start);
+ * 计时终点: 整套任务跑完回 EX_IDLE 那一拍(s_t_run_end, 定格).
+ * 刷新 10Hz, 与原来航向刷新节拍一致. */
+/* 注: s_t_theta / s_t_show 的定义已上移到 USER CODE Variables 区(靠前), 供 EX 段先用 */
 
-/**
- * @brief 每 100ms 把场地系航向刷到屏 t1(0.1° 精度)
- * @note  t1 与路径串共用: 路径/ERR 刚上屏时, 在 GC_PATH_HOLD_MS 内暂停
- *        角度刷新, 让操作者有时间看清路径; 之后角度接管并保持 10Hz.
- *        陀螺离线时显示 "---".
- */
+/* 把毫秒耗时格式化成 "秒.十分位" 文本(如 12345ms -> "12.3") */
+static void gc_show_elapsed(uint32_t ms)
+{
+  char     out[16];
+  char    *p = out;
+  uint32_t sec, tenth;
+
+  sec   = ms / 1000u;
+  tenth = (ms % 1000u) / 100u;      /* 0~9, 一位小数, 截断 */
+  /* 手动把 sec 转十进制字符串(工程里无 sprintf) */
+  {
+    char     tmp[12];
+    uint8_t  n = 0;
+    uint32_t v = sec;
+
+    if (v == 0u)
+    {
+      tmp[n++] = '0';
+    }
+    else
+    {
+      while ((v > 0u) && (n < (uint8_t)sizeof(tmp)))
+      {
+        tmp[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+      }
+    }
+    while (n > 0u) { *p++ = tmp[--n]; }   /* 反转输出 */
+  }
+  *p++ = '.';
+  *p++ = (char)('0' + tenth);
+  *p   = '\0';
+
+  PathPlan_SendText(out);
+}
+
 static void gc_theta_tick(void)
 {
   uint32_t now = HAL_GetTick();
-  float    th;
-  int32_t  d10;
+  uint32_t ms;
+  uint32_t shown;
 
   if ((uint32_t)(now - s_t_theta) < 100u) return;   /* 固定 100ms 节拍 */
   s_t_theta = now;
 
-  /* 路径/错误文本的保持窗口: 期间不刷新角度 */
+  /* ERR 等事件刚上屏时, 保持窗口内不刷计时, 让操作者看清故障文本 */
   if ((int32_t)(now - PathPlan_GetLastEventTick()) < (int32_t)GC_PATH_HOLD_MS) return;
 
-  chassis_get_pose(0, 0, &th);
-  d10 = (int32_t)((th >= 0.0f) ? (th * 10.0f + 0.5f) : (th * 10.0f - 0.5f));
-  PathPlan_SendTheta(d10, HWT101_IsOnline() ? 1u : 0u);
+  /* 计时中: 显示实时耗时; 跑完: 显示定格值; 从没跑过: 显示 0.0 */
+  if (s_timing)          ms = (uint32_t)(now - s_t_run_start);
+  else if (s_t_run_end)  ms = (uint32_t)(s_t_run_end - s_t_run_start);
+  else                   ms = 0u;
+
+  /* 只在"分位(0.1s)变化"时才发, 10Hz 足够, 避免每拍刷屏 */
+  shown = ms / 100u;
+  if (shown != s_t_show)
+  {
+    s_t_show = shown;
+    gc_show_elapsed(ms);
+  }
 }
 
 #if (BRINGUP_MODE == 1)

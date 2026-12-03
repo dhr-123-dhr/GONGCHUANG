@@ -45,7 +45,7 @@
 #define STEPPER_TIMER_FREQ_HZ    1000000UL
 
 #define STEPPER_MIN_STEP_S          16.0f
-#define STEPPER_MAX_STEP_S        7200.0f
+#define STEPPER_MAX_STEP_S        9000.0f    /* 600mm/s 约 8149 步/s, 留余量 */
 #define STEPPER_MAX_DELTA_STEP_S   250.0f
 
 typedef struct {

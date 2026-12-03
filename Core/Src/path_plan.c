@@ -750,7 +750,8 @@ uint8_t PathPlan_RunTask(void)
         return 0;
     }
     build_stop_text();
-    PathPlan_SendEvent(pend_stop_text);
+    /* 路径节点串显示已关闭(航点测试完成). t1 现只显示计时. ERR 仍保留. */
+    /* PathPlan_SendEvent(pend_stop_text); */
     plan_pending = 1;
     return 1;
 }
@@ -782,7 +783,8 @@ uint8_t PathPlan_RunOneLeg(void)
         return 0;
     }
     build_stop_text();
-    PathPlan_SendEvent(pend_stop_text);
+    /* 路径节点串显示已关闭(航点测试完成). t1 现只显示计时. ERR 仍保留. */
+    /* PathPlan_SendEvent(pend_stop_text); */
     plan_pending = 1;
     return 1;
 }

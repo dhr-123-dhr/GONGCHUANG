@@ -63,8 +63,8 @@
  * 让车在行进中完成转向, 到站已经朝好. 触发距离按角度差分两档.
  * 只作用于进站, 路口仍是原地转完再走. */
 #define GC_PREALIGN_ENABLE      1
-#define GC_PREALIGN_DEG90_MM  250u    /* 角度差 <= 90° 时: 距终点 250mm 开始预转 */
-#define GC_PREALIGN_DEG180_MM 350u    /* 角度差 > 90° 时: 距终点 350mm 开始预转 */
+#define GC_PREALIGN_DEG90_MM  400u    /* 角度差 <= 90° 时: 距终点 400mm 开始预转(拉大以减小到站前探, 防蹭工位圆环) */
+#define GC_PREALIGN_DEG180_MM 550u    /* 角度差 > 90° 时: 距终点 550mm 开始预转(同上) */
 #define GC_PREALIGN_MIN_DEG     2.0f  /* 角度差小于此值不预转(交给爪子步骤微调) */
 
 /* ==================== 5) 串口屏(USART6 = PC6/PC7) ==================== */

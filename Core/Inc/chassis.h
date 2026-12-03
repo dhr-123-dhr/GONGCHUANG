@@ -31,7 +31,7 @@
 /* ================= 可调参数(只改这一段) ================= */
 
 /* ---- 平移: 梯形速度规划(匀加速 -> 匀速 -> 匀减速) ---- */
-#define CH_V_MAX_MM        500.0f    /* 匀速段最高速度 mm/s, 直道用满单轮上限 */
+#define CH_V_MAX_MM        600.0f    /* 匀速段最高速度 mm/s(700 丢步, 降回600; 需同步 MECANUM_WHEEL_MAX_MM_S 与 STEPPER_MAX_STEP_S) */
 #define CH_A_MAX_MM       1000.0f    /* 加/减速度 mm/s^2. 900mm 直道上留出匀速段 */
 #define CH_V_MIN_MM         25.0f    /* 起步速度: 跳过步进低速死区(对齐 Robot 的 MIN_SPEED) */
 #define CH_TOL_MM            0.3f    /* 平移到位容差 mm(0.3mm≈4 步; 1.0mm 会让每段多留 0.9mm 残差) */
@@ -47,7 +47,7 @@
  * KD 必须够大才能压住"原地转剩 1° 切平移"(e_th≈1°, yaw_rate≈14°/s)那一刻的角速度:
  *   KP*1=4; 要 PD 输出<=0(开始刹车) 需 KD>=4/14≈0.29. 旧值 0.05 时输出仍 +3.3 刹不住.
  * 0.05 太小=纯 P 无阻尼, 转向收尾会来回摆. 取 0.30 起步, 台架按尾巴收敛再微调. */
-#define CH_HOLD_KD           0.30f
+#define CH_HOLD_KD           0.40f
 #define CH_A_ROT_DPS2      120.0f    /* 角加速度 deg/s^2 */
 #define CH_TOL_DEG           0.2f    /* 角度到位容差 deg(别给 0.1: 实车陀螺 yaw 抖动 ±0.05~0.1°) */
 #define CH_MOVEH_TOL_DEG     1.0f    /* 边走边转时的航向容差 deg(到站后爪子精对准仍用 CH_TOL_DEG) */
